@@ -100,8 +100,8 @@ A new `run` replaces the previous preview, even if the program fails.
 Apply and Discard consume the matching ID once. If validation fails,
 run a fresh preview. Apply checks the active sprite and all targets
 before writing anything. Aseprite groups the stored changes into
-**Apply agent preview** in Undo History. Read-only and unchanged
-previews create no Undo entry. The client prints errors as JSON with
+**Apply agent preview** in Undo History. Previews with zero changes
+create no Undo entry. The client prints errors as JSON with
 `ok: false` and exits with status 1 for rejected requests.
 
 ## Review a frame
@@ -129,6 +129,10 @@ python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","frame":2,"max
 * `frame` starts at 1 and defaults to the active frame. The reply gives
   `frame`, `frame_count`, and the exported PNG's `width` and `height`.
   Omit `max_size` to export at full resolution.
+* If the frame count changes, `frame_count` is the larger of
+  `live_frame_count` and `preview_frame_count`. Review compares the
+  same frame number on each side. A missing frame appears transparent
+  and the panel labels it **no frame**.
 * A live render returns `image`. A staged render returns `preview_image`
   and `pixels_changed`, the number of pixels whose composited RGBA value
   differs at full resolution on that frame. Renaming a layer, editing a
@@ -139,8 +143,8 @@ python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","frame":2,"max
 * The session keeps one live and one preview PNG. Exporting another of
   the same kind replaces it. Closing the panel removes both files.
 
-For visual edits the extension briefly activates a temporary copy of
-the sprite to use Aseprite's compositor. This can trigger document
+For visual and structural previews the extension briefly activates a
+temporary copy of the sprite. This can trigger document
 events and use extra memory for large animations. It restores the active
 sprite, layer and frame. A timeline selection of individual cels may
 return as a frame selection because Lua cannot set the cel range directly.
@@ -149,7 +153,7 @@ return as a frame selection because Lua cannot set the cel range directly.
 
 The program has the native [Aseprite Lua API](https://aseprite.org/api/),
 `sprite` for the active sprite, `args` for the optional JSON object
-and three staging functions. Return a UTF-8 summary of up to 512 bytes or
+and the `stage` functions. Return a UTF-8 summary of up to 512 bytes or
 omit the return. The request limit is 64 KiB, including up to 16 KiB
 of program text.
 
@@ -167,9 +171,9 @@ of program text.
   callback. Use either `stage.draw` or `stage.image` for that cel. Each
   changed cel counts once.
 
-All three functions require editable layers and ancestors. Programs can read
-other data, such as a palette or selection. Only staged targets are
-checked on Apply. Run a fresh preview if other inputs change.
+Staging requires editable layers and ancestors. Programs can read other
+data, such as a palette or selection. If inputs outside the staged edits
+change, run a fresh preview.
 
 For example, this program replaces a color in the active cel. Pass
 `from` and `to` as native pixel integers in `args`.
@@ -187,6 +191,65 @@ end
 stage.image(cel, copy)
 return changed .. " matching pixels"
 ```
+
+## Edit layers, frames and cels
+
+In extension 0.5.0 or later, one program can create a group and paint
+several frames in it. On an unlocked 32×32 RGB sprite, try this as the
+`program` in a single `run`. Review the last four frames before Apply.
+
+```lua
+local group = stage.newGroup("Motion")
+local ink = stage.newLayer("Dot", group)
+local color = app.pixelColor.rgba(255, 190, 50)
+for i=1,4 do
+  local frame = stage.newFrame()
+  stage.newCel(ink, frame, function(d)
+    d:circle(i*6, 16, 3, color, true)
+  end)
+end
+return "Added a moving dot in frames " .. (#sprite.frames+1) .. " to " .. (#sprite.frames+4)
+```
+
+Native reads still see the original sprite. Edits to existing objects
+with `stage.layer`, `stage.image` and `stage.draw` run first. The structural
+calls below then run in program order. Each uses the frame numbers and
+layer positions left by the previous call. Indices start at 1. Each
+structural call counts once, excluding moves that change nothing.
+
+| Call | Effect |
+| --- | --- |
+| `stage.newGroup(name, parent, index)` | Create a group and return its handle. |
+| `stage.newLayer(name, parent, index)` | Create an empty raster layer and return its handle. |
+| `stage.moveLayer(layer, parent, index)` | Move a layer or group to its final position. |
+| `stage.deleteLayer(layer)` | Remove a layer or a group and all its children. |
+| `stage.newFrame(index)` | Insert an empty frame at this index or append if omitted. Return its number. |
+| `stage.moveFrame(from, to)` | Move a frame with its cels and duration. Tag ranges stay in place. |
+| `stage.deleteFrame(index)` | Remove the frame and its cels. |
+| `stage.newCel(layer, frame, content, position)` | Fill an empty slot with a blank cel, an image copy or a drawing callback. |
+| `stage.moveCel(layer, from, to, position)` | Move to an empty frame on the same layer. Use the same frame to reposition in place. |
+| `stage.deleteCel(layer, frame)` | Remove the cel at this slot. |
+
+* Use native layers or handles from this run in structural calls. Omit
+  `parent` for the sprite root and `index` for the top of the stack.
+  Index 1 is the bottom. The background stays at the bottom. The last
+  top-level layer and last frame cannot be deleted.
+* Moving or deleting a group requires all children to be editable.
+  Timeline changes require every layer to be editable. Frame insertion
+  and deletion use Aseprite's native tag adjustments.
+* Cel operations require regular raster layers. Omit `content` for a
+  blank canvas or pass an image matching the mode and transparent color.
+  An optional `Point(x,y)` sets the top left, defaulting to the origin
+  for new cels and the current position for moves. Linked cels cannot
+  be repositioned. A drawing callback uses sprite coordinates and the
+  active selection, so omit `position` with a callback.
+
+Even a summary-only structural request tries the complete sequence on a
+copy before returning an ID. The extension keeps a local snapshot of the
+layer tree, frame timing, tags, cel state and pixels, storing linked image
+bytes once. Review and Apply check it and the Undo count. This uses extra
+memory on large sprites and can reject unrelated edits. The snapshot and
+the list of changes stay inside Aseprite.
 
 ## Draw on a cel
 

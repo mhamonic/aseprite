@@ -32,8 +32,10 @@ local function paint(gc, view)
     gc:drawImage(image, 0, 0, image.width, image.height, left, top, w, h)
   end
   if view.preview then
-    draw(view.live, 0, width // 2, "Live")
-    draw(view.preview, width // 2, width // 2, "Preview")
+    local added = view.live_frame_count and view.frame > view.live_frame_count
+    local removed = view.preview_frame_count and view.frame > view.preview_frame_count
+    draw(view.live, 0, width // 2, added and "Live (no frame)" or "Live")
+    draw(view.preview, width // 2, width // 2, removed and "Preview (no frame)" or "Preview")
   else
     draw(view.live, 0, width, "Live")
   end
@@ -77,7 +79,8 @@ local function openPanel(directory, marker)
     dialog:modify{ id="frame", text=tostring(frame) }
     dialog:modify{ id="details", text=details }
     dialog:modify{ id="prev", enabled=frame > 1 }
-    dialog:modify{ id="next", enabled=app.sprite ~= nil and frame < #app.sprite.frames }
+    local frames = view and view.frame_count or (app.sprite and #app.sprite.frames or 0)
+    dialog:modify{ id="next", enabled=frame < frames }
     dialog:modify{ id="apply", enabled=id ~= nil }
     dialog:modify{ id="discard", enabled=id ~= nil }
     dialog:repaint()

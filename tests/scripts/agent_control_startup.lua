@@ -18,8 +18,25 @@ local env = setmetatable({
     return t
   end,
   Dialog = function(d)
+    d.data, d.buttons = {}, {}
     for _, name in ipairs{"label", "newrow", "entry", "canvas", "number", "button"} do
-      d[name] = function() return d end
+      d[name] = function(self, t)
+        if t and t.onclick then self.buttons[t.id or t.text] = t end
+        if t and t.onpaint then self.paint = t.onpaint end
+        return self
+      end
+    end
+    function d:modify(t)
+      if t.id == "frame" then self.data.frame = tonumber(t.text) end
+      if self.buttons[t.id] then self.buttons[t.id].enabled = t.enabled end
+    end
+    function d:repaint()
+      self.labels = {}
+      self.paint{context={
+        width=338, height=148, fillRect=function() end, drawImage=function() end,
+        measureText=function() return {width=50} end,
+        fillText=function(_, text) self.labels[text] = true end
+      }}
     end
     function d:show() panel = self end
     function d:close()
@@ -64,6 +81,33 @@ timer.ontick()
 assert(panel and timer and not prompted and not command.onenabled())
 assert(fs.isFile(ready) and not fs.isFile(marker))
 assert(os.remove(ready))
+
+-- Review can reach a new frame even though it doesn't exist in the
+-- live document. It can also show the live side of a deleted frame.
+local sprite = Sprite(4,4)
+local function request(program)
+  local file = assert(io.open(queued, "wb"))
+  file:write(json.encode{op="run", program=program})
+  file:close()
+  timer.ontick()
+  assert(os.remove(queued:gsub("%.request$", ".response")))
+  assert(panel.buttons.apply.enabled)
+end
+request("stage.newFrame()")
+panel.buttons.Review.onclick()
+assert(panel.buttons.next.enabled and panel.data.frame == 1)
+panel.buttons.next.onclick()
+assert(panel.labels["Live (no frame)"] and panel.labels.Preview and #sprite.frames == 1)
+assert(not panel.buttons.next.enabled and panel.buttons.prev.enabled)
+panel.buttons.apply.onclick()
+assert(#sprite.frames == 2)
+request("stage.deleteFrame(2)")
+panel.data.frame = 2
+panel.buttons.Review.onclick()
+assert(panel.labels.Live and panel.labels["Preview (no frame)"])
+panel.buttons.discard.onclick()
+assert(#sprite.frames == 2 and not panel.buttons.apply.enabled)
+sprite:close()
 panel:close()
 assert(not timer and not fs.isDirectory(folder) and command.onenabled())
 command.onclick()

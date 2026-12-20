@@ -3,6 +3,7 @@
 
 local renderFrame = require "render"
 local draw = require "drawing"
+local structure = require "structure"
 
 -- Aseprite builds can round fractional values in math.tointeger().
 local function isInteger(value)
@@ -26,6 +27,7 @@ end
 
 local function validate(plan)
   assert(app.sprite == plan.sprite, "Active sprite changed")
+  structure.validate(plan)
   if plan.selection then
     local selection = plan.sprite.selection
     -- Native selection equality checks the mask pixels but not its origin.
@@ -136,18 +138,24 @@ local function preview(request)
     storeImage(cel, replacement, cel.position)
   end
 
-  function stage.draw(cel, paint)
-    checkCel(cel)
+  local function paintCel(cel, paint)
     assert(type(paint) == "function", "Expected a drawing callback")
     if not plan.selection then
       plan.canvas = sprite.bounds
       plan.selection = Selection()
       plan.selection:select(sprite.selection)
     end
-    local replacement, position = draw(cel, plan.selection, paint)
+    return draw(cel, plan.selection, paint)
+  end
+
+  function stage.draw(cel, paint)
+    checkCel(cel)
+    local replacement, position = paintCel(cel, paint)
     checkCel(cel)
     storeImage(cel, replacement, position)
   end
+
+  structure.install(stage, plan, paintCel, checkLayer, checkRaster, function() return running end)
 
   -- Trusted code has the native API. The environment separates request
   -- variables only. Direct native writes can bypass staging and Undo.
@@ -175,6 +183,7 @@ local function apply(plan)
     for _, edit in pairs(plan.images) do
       edit.write(edit.cel)
     end
+    if plan.steps then structure.replay(plan, plan.sprite) end
   end)
 end
 
@@ -209,6 +218,10 @@ return function(directory)
       ok=true, width=image.width, height=image.height,
       frame=view.frame, frame_count=view.frame_count, pixels_changed=view.pixels_changed
     }
+    if view.preview_frame_count then
+      result.live_frame_count = view.live_frame_count
+      result.preview_frame_count = view.preview_frame_count
+    end
     if plan then result.preview_id = plan.id end
     if directory and not panelOnly then
       local key = plan and "preview_image" or "image"
@@ -226,9 +239,9 @@ return function(directory)
     local request = json.decode(input)
     if request.op == "run" then pending = nil end
     if request.op == "render" or (request.op == "run" and request.render) then
-      local sprite = assert(app.sprite, "Open a sprite first")
+      assert(app.sprite, "Open a sprite first")
       local frame, limit = request.frame, request.max_size
-      assert(frame == nil or (isInteger(frame) and frame >= 1 and frame <= #sprite.frames),
+      assert(frame == nil or (isInteger(frame) and frame >= 1),
              "Frame number is out of range")
       assert(limit == nil or (isInteger(limit) and limit >= 1), "Expected a positive integer max_size")
     end
@@ -236,7 +249,13 @@ return function(directory)
       assert(request.render == nil or type(request.render) == "boolean", "Expected boolean render")
       local plan = preview(request)
       local result, view = { ok=true, preview_id=plan.id }
-      if request.render then result, view = render(request, plan, panelOnly) end
+      if request.render then
+        result, view = render(request, plan, panelOnly)
+      elseif plan.steps then
+        -- Even summary-only structural previews must detect collisions
+        -- and invalid combinations of edits before issuing a preview ID.
+        renderFrame(plan.sprite, plan, nil, true)
+      end
       pending = plan
       result.summary, result.changes = plan.summary, plan.changes
       return result, view
@@ -263,6 +282,8 @@ return function(directory)
     if not ok then
       local message = tostring(result):gsub("^.-session%.lua:%d+: ", "")
       message = message:gsub("^.-drawing%.lua:%d+: ", "")
+      message = message:gsub("^.-structure%.lua:%d+: ", "")
+      message = message:gsub("^.-render%.lua:%d+: ", "")
       if not utf8.len(message) then message = "Invalid UTF-8 in error" end
       local cut = utf8.offset(message, 241)
       result = { ok=false, error=cut and message:sub(1, cut - 1) or message }

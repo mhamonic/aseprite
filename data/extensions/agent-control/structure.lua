@@ -1,0 +1,327 @@
+-- Structural commands are frozen during run. Replay the same commands on
+-- a disposable sprite for review and on the original inside Apply.
+local structure = {}
+
+-- A frame or group edit can affect many otherwise untargeted cels.
+-- Compare a structural snapshot locally, including pixel writes that
+-- bypass Undo. Keep only one copy of the bytes of each linked image.
+function structure.validate(plan)
+  if not plan.steps then return end
+  local sprite = plan.sprite
+  local previous = plan.before
+  local state, seen, i = {}, {}, 0
+  local function check(...)
+    for j=1,select("#", ...) do
+      i = i+1
+      local value = select(j, ...)
+      if previous then
+        assert(previous[i] == value, "Sprite structure or content changed")
+      else
+        state[i] = value
+      end
+    end
+  end
+  local function layers(parent)
+    local children = parent.layers
+    check(#children)
+    for _,layer in ipairs(children) do
+      if plan.timeline then assert(layer.isEditable, "Layer or group is locked") end
+      check(layer.id, layer.name, layer.isEditable, layer.isVisible, layer.isContinuous,
+            layer.opacity, layer.blendMode, layer.isBackground, layer.isReference,
+            layer.data, layer.color.rgbaPixel)
+      if layer.isGroup then layers(layer) end
+    end
+  end
+  check(sprite.spec, sprite.undoHistory.undoSteps, #sprite.frames, #sprite.tags)
+  -- Native empty frames fill a background layer with the current color.
+  if plan.addsFrame and sprite.backgroundLayer then check(app.bgColor) end
+  layers(sprite)
+  for _,frame in ipairs(sprite.frames) do check(frame.duration) end
+  for _,tag in ipairs(sprite.tags) do
+    check(tag, tag.name, tag.fromFrame.frameNumber, tag.toFrame.frameNumber, tag.aniDir, tag.repeats)
+  end
+  local cels = sprite.cels
+  check(#cels)
+  for _,cel in ipairs(cels) do
+    local image = cel.image
+    check(cel, cel.layer.id, cel.frameNumber, cel.position, cel.opacity, cel.zIndex,
+          cel.data, cel.color.rgbaPixel, image.id, image.spec)
+    if not seen[image.id] then
+      check(image.bytes)
+      seen[image.id] = true
+    end
+  end
+  if not previous then plan.before = state end
+end
+
+local function checkIndex(index, limit)
+  assert(type(index) == "number" and math.tointeger(index) == index and
+         index >= 1 and index <= limit, "Index out of range")
+  return math.tointeger(index)
+end
+
+local function checkTree(layer)
+  assert(layer.isEditable, "Layer or group is locked")
+  if layer.isGroup then
+    for _,child in ipairs(layer.layers) do checkTree(child) end
+  end
+end
+
+local function place(sprite, layer, parent, index)
+  assert(parent == sprite or parent.isGroup, "Expected a group or sprite")
+  local ancestor = parent
+  while ancestor ~= sprite do
+    assert(ancestor ~= layer, "Cannot move a group into itself or a descendant")
+    assert(ancestor.isEditable, "Destination group is locked")
+    ancestor = ancestor.parent
+  end
+  local same = parent == layer.parent
+  local count = #parent.layers + (same and 0 or 1)
+  index = index == nil and count or checkIndex(index, count)
+  if same and index == layer.stackIndex then return false end
+  assert(index > 1 or not sprite.backgroundLayer or parent ~= sprite,
+         "Cannot place a layer below the background")
+  if not same then layer.parent = parent end
+  if layer.stackIndex ~= index then layer.stackIndex = index end
+  return true
+end
+
+-- Two reversals rotate a contiguous range while keeping native cel links,
+-- timing and metadata. As in Reverse Frames, tag ranges stay in place.
+local function moveFrame(sprite, from, to)
+  local range = app.range
+  local function reverse(first, last)
+    if first >= last then return end
+    assert(app.sprite == sprite, "Active sprite changed")
+    app.range.frames = {first, last}
+    assert(app.range.type == RangeType.FRAMES and app.command.ReverseFrames(),
+           "Could not reverse frames")
+  end
+  local ok, err = pcall(function()
+    if from < to then
+      reverse(from, to)
+      reverse(from, to-1)
+    else
+      reverse(to, from)
+      reverse(to+1, from)
+    end
+  end)
+  local frames = {}
+  if not range.isEmpty then
+    for i,frame in ipairs(range.frames) do frames[i] = frame end
+  end
+  app.range.frames = frames
+  if range.type == RangeType.LAYERS then
+    local layers = {}
+    for i,layer in ipairs(range.layers) do layers[i] = layer end
+    app.range.layers = layers
+  end
+  if not ok then error(err, 0) end
+end
+
+function structure.replay(plan, sprite)
+  -- Resolve original IDs before moving any layers. New layers have opaque
+  -- per-run handles so placement never depends on names or current focus.
+  local targets = setmetatable({ [plan.sprite.id]=sprite }, {
+    __index=function() error("Layer has already been deleted") end
+  })
+  local function map(source, target)
+    local children = target.layers
+    for i,layer in ipairs(source.layers) do
+      local other = children[i]
+      targets[layer.id] = other
+      if layer.isGroup then map(layer, other) end
+    end
+  end
+  map(plan.sprite, sprite)
+  local changed = 0
+  for _,step in ipairs(plan.steps) do
+    if step(sprite, targets) ~= false then changed = changed+1 end
+  end
+  if plan.structuralChanges == nil then
+    plan.structuralChanges = changed
+    plan.changes = plan.changes + changed
+  else
+    assert(changed == plan.structuralChanges, "Structural preview changed")
+  end
+end
+
+function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
+  local source, handles = plan.sprite, {}
+  local function queue(step)
+    assert(running(), "Preview finished")
+    if not plan.steps then
+      plan.steps = {}
+      plan.frames = #source.frames
+    end
+    plan.steps[#plan.steps+1] = step
+  end
+
+  local function key(layer)
+    if handles[layer] then return layer end
+    checkLayer(source, layer)
+    return layer.id
+  end
+
+  local function parentKey(parent)
+    if parent == nil or parent == source then return source.id end
+    return key(parent)
+  end
+
+  local function newLayer(group, name, parent, index)
+    assert(type(name) == "string" and not name:find("%z"), "Expected a layer name")
+    local handle, dest = {}, parentKey(parent)
+    handles[handle] = true
+    queue(function(sprite, targets)
+      local layer = group and sprite:newGroup() or sprite:newLayer()
+      targets[handle] = layer
+      layer.name = name
+      place(sprite, layer, targets[dest], index)
+    end)
+    return handle
+  end
+
+  function stage.newGroup(name, parent, index)
+    return newLayer(true, name, parent, index)
+  end
+
+  function stage.newLayer(name, parent, index)
+    return newLayer(false, name, parent, index)
+  end
+
+  function stage.moveLayer(layer, parent, index)
+    local src, dest = key(layer), parentKey(parent)
+    queue(function(sprite, targets)
+      local target = targets[src]
+      assert(not target.isBackground, "Cannot move the background")
+      checkTree(target)
+      return place(sprite, target, targets[dest], index)
+    end)
+  end
+
+  function stage.deleteLayer(layer)
+    local src = key(layer)
+    queue(function(sprite, targets)
+      local target = targets[src]
+      checkTree(target)
+      assert(not target.isBackground, "Cannot remove the background")
+      assert(target.parent ~= sprite or #sprite.layers > 1, "Cannot remove the last layer")
+      -- Forget the whole subtree before its native objects become invalid.
+      for id,item in pairs(targets) do
+        while item ~= sprite do
+          if item == target then
+            targets[id] = nil
+            break
+          end
+          item = item.parent
+        end
+      end
+      sprite:deleteLayer(target)
+    end)
+  end
+
+  local function frameCount()
+    return plan.frames or #source.frames
+  end
+
+  local function timeline(step)
+    -- All layers must be editable. Check once in the snapshot traversal
+    -- even when a program generates many frames in one loop.
+    queue(step)
+    plan.timeline = true
+  end
+
+  function stage.newFrame(index)
+    local n = frameCount()+1
+    index = index == nil and n or checkIndex(index, n)
+    timeline(function(sprite) sprite:newEmptyFrame(index) end)
+    plan.addsFrame = true
+    plan.frames = n
+    return index
+  end
+
+  function stage.deleteFrame(index)
+    local n = frameCount()
+    assert(n > 1, "Cannot remove the last frame")
+    index = checkIndex(index, n)
+    timeline(function(sprite) sprite:deleteFrame(index) end)
+    plan.frames = n-1
+  end
+
+  function stage.moveFrame(from, to)
+    from, to = checkIndex(from, frameCount()), checkIndex(to, frameCount())
+    if from ~= to then timeline(function(sprite) moveFrame(sprite, from, to) end) end
+  end
+
+  local function position(p)
+    local function coordinate(v)
+      return type(v) == "number" and math.tointeger(v) == v and
+             v >= -0x80000000 and v <= 0x7fffffff
+    end
+    assert(coordinate(p.x) and coordinate(p.y), "Expected integer position")
+    return Point(p.x, p.y)
+  end
+
+  local function raster(target)
+    assert(target.isImage, "Expected a raster layer")
+    checkRaster(target)
+    return target
+  end
+
+  function stage.newCel(layer, frame, content, pos)
+    local dest = key(layer)
+    frame = checkIndex(frame, frameCount())
+    local at = pos == nil and Point(0,0) or position(pos)
+    local image
+    if type(content) == "function" then
+      assert(pos == nil, "New drawing uses sprite coordinates")
+      image = Image(source.spec)
+      image, at = paint({sprite=source, image=image, bounds=source.bounds}, content)
+      image = image:clone()
+    elseif content == nil then
+      image = Image(source.spec)
+    else
+      assert(type(content) == "userdata" and content.colorMode == source.colorMode and
+             content.spec.transparentColor == source.spec.transparentColor,
+             "Image mode and transparent color must match the sprite")
+      image = content:clone()
+    end
+    queue(function(sprite, targets)
+      local target = raster(targets[dest])
+      assert(not target:cel(frame), "Destination already has a cel")
+      sprite:newCel(target, frame, image, at)
+    end)
+  end
+
+  function stage.deleteCel(layer, frame)
+    local src = key(layer)
+    frame = checkIndex(frame, frameCount())
+    queue(function(sprite, targets)
+      local target = raster(targets[src])
+      sprite:deleteCel(assert(target:cel(frame), "No cel to delete"))
+    end)
+  end
+
+  function stage.moveCel(layer, from, to, pos)
+    local src = key(layer)
+    from, to = checkIndex(from, frameCount()), checkIndex(to, frameCount())
+    local at = pos ~= nil and position(pos)
+    queue(function(sprite, targets)
+      local target = raster(targets[src])
+      local cel = assert(target:cel(from), "No cel to move")
+      if from == to and (not at or at == cel.position) then return false end
+      if from ~= to then
+        assert(not target:cel(to), "Destination already has a cel")
+        cel.frameNumber = to
+      end
+      if at and cel.position ~= at then
+        for _,other in ipairs(sprite.cels) do
+          assert(other == cel or other.image.id ~= cel.image.id, "Cannot reposition linked cels")
+        end
+        cel.position = at
+      end
+    end)
+  end
+end
+
+return structure

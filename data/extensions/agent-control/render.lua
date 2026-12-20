@@ -1,12 +1,15 @@
 -- Keep compositing in Aseprite so layer order, groups, blending, cel
 -- positions, frame palettes and transparency match the editor.
+local structure = require "structure"
+
 local function composite(sprite, frame)
   local image = Image(sprite.width, sprite.height, ColorMode.RGB)
-  image:drawSprite(sprite, frame)
+  if frame <= #sprite.frames then image:drawSprite(sprite, frame) end
   return image
 end
 
 local function affectsFrame(plan, frame)
+  if plan.steps then return true end
   for _, edit in ipairs(plan.fields) do
     if edit.key ~= "name" then return true end
   end
@@ -53,9 +56,10 @@ local function proposed(sprite, plan, frame)
       if edit.key ~= "name" then target(edit.layer)[edit.key] = edit.after end
     end
     for _, edit in pairs(plan.images) do
-      if edit.frame == frame then edit.write(target(edit.layer):cel(frame)) end
+      if plan.steps or edit.frame == frame then edit.write(target(edit.layer):cel(edit.frame)) end
     end
-    return composite(copy, frame)
+    if plan.steps then structure.replay(plan, copy) end
+    if frame then return composite(copy, frame) end
   end)
   -- Sprite(sprite) activates a temporary document. Close it even when
   -- a setter or the renderer fails, before making any file-access requests.
@@ -87,10 +91,18 @@ local function differences(a, b)
   return changed
 end
 
-return function(sprite, plan, frame)
+return function(sprite, plan, frame, checkOnly)
+  if checkOnly then return proposed(sprite, plan, nil) end
   frame = math.tointeger(frame or app.frame.frameNumber)
+  local count = #sprite.frames
+  local proposedCount = plan and plan.frames or count
+  local slots = math.max(count, proposedCount)
+  assert(frame <= slots, "Frame number is out of range")
   local live = composite(sprite, frame)
-  local view = { live=live, frame=frame, frame_count=#sprite.frames }
+  local view = { live=live, frame=frame, frame_count=slots }
+  if count ~= proposedCount then
+    view.live_frame_count, view.preview_frame_count = count, proposedCount
+  end
   if plan then
     view.preview = affectsFrame(plan, frame) and proposed(sprite, plan, frame) or live
     view.pixels_changed = differences(live, view.preview)

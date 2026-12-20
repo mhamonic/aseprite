@@ -187,10 +187,9 @@ return changed .. " matching pixels"
 ## Connect another client
 
 An MCP tool can forward the same JSON requests to
-[`misc/agent-control.py`](../misc/agent-control.py) on stdin. The size
-of the response depends on the summary. For a comparison with named
-operations, measure the requests and replies needed to perform the same
-edit on identical sprites, including preview and Apply.
+[`misc/agent-control.py`](../misc/agent-control.py) on stdin. The
+[token benchmark](#measure-token-costs) compares this interface with
+named operations that an MCP client could use.
 
 The client publishes a file named `<id>.request` by atomic rename, where
 `<id>` is 32 hexadecimal digits unique to that call. Aseprite claims it
@@ -199,6 +198,70 @@ removes the response. This file ID is independent of the preview ID.
 After 30 seconds (configurable with `--timeout`), the client cancels a
 queued request. If Aseprite already claimed it, check the editor before
 retrying.
+
+## Measure token costs
+
+Use the [benchmark](../misc/agent-control-benchmark.py) to decide when
+it pays to send a program. It runs Aseprite in batch mode with temporary
+preferences and generated sprites. It makes no model calls and does
+not need an open editor. Only the benchmark needs `tiktoken`. The first
+run may download the selected encoding.
+
+```sh
+export ASEPRITE="$PWD/build/agent-gui/bin/aseprite"  # Adjust for your build.
+python3 -m venv build/agent-bench-env
+build/agent-bench-env/bin/python -m pip install tiktoken
+build/agent-bench-env/bin/python misc/agent-control-benchmark.py
+```
+
+The [Aseprite test](../tests/scripts/agent_control_benchmark.lua) prefixes
+layer names with `Walk `, skipping every fourth layer that already has it.
+It also replaces the most frequent opaque palette index in each frame
+of an 8×8 animation. Each method previews and applies the edit through
+the real session. The test checks the initial names or pixels, the final
+result and restoration with one Undo before trying the next method.
+
+| Method | Messages sent to the editor |
+| --- | --- |
+| Lua | Send the program and arguments, then Apply. |
+| Batch | Read all names or sparse frame histograms, send one array of edits, then Apply. |
+| Dedicated | Call a preinstalled operation for the exact task with arguments, then Apply. |
+
+The two named interfaces exist only in the benchmark. MCP can carry
+any of the three interfaces. These results measure how much data the
+model exchanges. They exclude tool schemas, transport framing, prompts,
+repeated history, caching, reasoning and images.
+
+### Example results
+
+Each cell counts tokens in compact JSON requests and replies with
+`o200k_base`. The benchmark substitutes the same UUID for each random
+preview ID after executing the real calls.
+
+| Task | Size | Lua | Batch | Dedicated |
+| --- | ---: | ---: | ---: | ---: |
+| Layers | 1 | 160 | 117 | 94 |
+| Layers | 8 | 160 | 182 | 94 |
+| Layers | 32 | 160 | 404 | 94 |
+| Layers | 128 | 160 | 1,292 | 94 |
+| Frames | 1 | 231 | 125 | 96 |
+| Frames | 8 | 231 | 223 | 96 |
+| Frames | 32 | 231 | 559 | 96 |
+| Frames | 128 | 231 | 1,903 | 96 |
+
+In these examples Lua first uses fewer tokens than batching at 6 layers
+and 9 frames. A dedicated operation costs the fewest tokens when one
+exists. The crossover depends on the program, data and tokenizer.
+
+Use `--rates INPUT OUTPUT` for prices per million tokens. Each reply counts
+once as model input and each request once as model output. The example
+below uses illustrative rates of 1 and 4. Replace them with your prices.
+Use `--json` to audit individual messages and input/output counts.
+
+```sh
+build/agent-bench-env/bin/python misc/agent-control-benchmark.py --sizes 5 6 8 9 128 --rates 1 4
+build/agent-bench-env/bin/python misc/agent-control-benchmark.py --encoding o200k_base --json > build/agent-control-benchmark.json
+```
 
 ## Test
 

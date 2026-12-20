@@ -2,6 +2,7 @@
 -- Apply never runs the agent's program a second time.
 
 local renderFrame = require "render"
+local draw = require "drawing"
 
 -- Aseprite builds can round fractional values in math.tointeger().
 local function isInteger(value)
@@ -25,6 +26,12 @@ end
 
 local function validate(plan)
   assert(app.sprite == plan.sprite, "Active sprite changed")
+  if plan.selection then
+    local selection = plan.sprite.selection
+    -- Native selection equality checks the mask pixels but not its origin.
+    assert(plan.canvas == plan.sprite.bounds and plan.selection.bounds == selection.bounds and
+           plan.selection == selection, "Canvas or selection changed")
+  end
   for _, edit in ipairs(plan.fields) do
     checkLayer(plan.sprite, edit.layer)
     assert(edit.layer[edit.key] == edit.before and
@@ -94,24 +101,52 @@ local function preview(request)
     end
   end
 
-  function stage.image(cel, replacement)
+  local function checkCel(cel)
     assert(running, "Preview finished")
-    local layer = cel.layer
-    checkLayer(sprite, layer)
-    checkRaster(layer)
+    assert(cel, "Select an existing raster cel")
+    checkLayer(sprite, cel.layer)
+    checkRaster(cel.layer)
+    assert(not plan.images[cel.image.id], "Duplicate image")
+  end
+
+  local function storeImage(cel, replacement, position)
+    local image = cel.image
+    if image:isEqual(replacement) and position == cel.position then return end
+    local frozen = replacement:clone()
+    local moved = position ~= cel.position
+    plan.images[image.id] = {
+      cel=cel, layer=cel.layer, frame=cel.frameNumber, position=cel.position,
+      spec=image.spec, before=image.bytes,
+      write=function(target)
+        target.image = frozen
+        if moved then target.position = position end
+      end
+    }
+    plan.changes = plan.changes + 1
+  end
+
+  function stage.image(cel, replacement)
+    checkCel(cel)
     local image = cel.image
     -- Aseprite's Image:clone() need not preserve the original color space.
     assert(image.width == replacement.width and image.height == replacement.height and
            image.colorMode == replacement.colorMode and
            image.spec.transparentColor == replacement.spec.transparentColor,
            "Image size, mode and transparent color must match the cel")
-    assert(not plan.images[image.id], "Duplicate image")
-    if image:isEqual(replacement) then return end
-    plan.images[image.id] = {
-      cel=cel, layer=layer, frame=cel.frameNumber, position=cel.position,
-      spec=image.spec, before=image.bytes, after=replacement:clone()
-    }
-    plan.changes = plan.changes + 1
+    storeImage(cel, replacement, cel.position)
+  end
+
+  function stage.draw(cel, paint)
+    checkCel(cel)
+    assert(type(paint) == "function", "Expected a drawing callback")
+    if not plan.selection then
+      plan.canvas = sprite.bounds
+      plan.selection = Selection()
+      plan.selection:select(sprite.selection)
+    end
+    local replacement, position = draw(cel, plan.selection, paint)
+    checkCel(cel)
+    storeImage(cel, replacement, position)
   end
 
   -- Trusted code has the native API. The environment separates request
@@ -138,7 +173,7 @@ local function apply(plan)
       edit.layer[edit.key] = edit.after
     end
     for _, edit in pairs(plan.images) do
-      edit.cel.image = edit.after
+      edit.write(edit.cel)
     end
   end)
 end
@@ -227,6 +262,7 @@ return function(directory)
     local ok, result, view = pcall(dispatch, input, panelOnly)
     if not ok then
       local message = tostring(result):gsub("^.-session%.lua:%d+: ", "")
+      message = message:gsub("^.-drawing%.lua:%d+: ", "")
       if not utf8.len(message) then message = "Invalid UTF-8 in error" end
       local cut = utf8.offset(message, 241)
       result = { ok=false, error=cut and message:sub(1, cut - 1) or message }

@@ -2,7 +2,7 @@
   "name": "agent-control",
   "displayName": "Agent Control",
   "description": "Run trusted local Lua and compare staged edits with the live sprite before applying.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "mhamonic",
   "categories": ["Scripts"],
   "contributes": {

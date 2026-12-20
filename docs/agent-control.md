@@ -149,7 +149,7 @@ return as a frame selection because Lua cannot set the cel range directly.
 
 The program has the native [Aseprite Lua API](https://aseprite.org/api/),
 `sprite` for the active sprite, `args` for the optional JSON object
-and two staging functions. Return a UTF-8 summary of up to 512 bytes or
+and three staging functions. Return a UTF-8 summary of up to 512 bytes or
 omit the return. The request limit is 64 KiB, including up to 16 KiB
 of program text.
 
@@ -162,8 +162,12 @@ of program text.
   transparent color. Each changed image counts once. Apply checks the
   cel, layer, frame, position, image identity, specification, pixels and
   links. Background, reference and tilemap cels are unsupported.
+* `stage.draw(cel, function(d) ... end)` draws on a detached copy of an
+  existing, unlinked raster cel. Put all strokes for one cel in the same
+  callback. Use either `stage.draw` or `stage.image` for that cel. Each
+  changed cel counts once.
 
-Both functions require editable layers and ancestors. Programs can read
+All three functions require editable layers and ancestors. Programs can read
 other data, such as a palette or selection. Only staged targets are
 checked on Apply. Run a fresh preview if other inputs change.
 
@@ -182,6 +186,56 @@ for pixel in copy:pixels() do
 end
 stage.image(cel, copy)
 return changed .. " matching pixels"
+```
+
+## Draw on a cel
+
+In an RGB sprite with an active raster cel, this request previews a
+shaded circle with a one-pixel outline.
+
+```sh
+python3 misc/agent-control.py <<'JSON'
+{
+  "op": "run",
+  "render": true,
+  "args": {"x": 15, "y": 15},
+  "program": "local rgb=app.pixelColor.rgba stage.draw(app.cel,function(d) d:circle(args.x,args.y,8,rgb(95,210,255),true) d:shade(args.x-8,args.y-8,17,17,{rgb(95,210,255),rgb(39,104,232),rgb(45,34,124)}) d:outline(rgb(24,16,54)) end) return 'Shaded circle'"
+}
+JSON
+```
+
+Coordinates are zero-based integers relative to the sprite. Writes clip
+to the canvas and active selection, including holes. A cropped cel can
+grow to fit new paint. The original bounds and any off-canvas pixels
+are preserved. The cel must intersect the canvas. Apply checks the
+canvas size and selection as well as the original cel data.
+
+Use native pixel integers for colors. In RGB use
+`app.pixelColor.rgba(r,g,b,a)`, in grayscale use
+`app.pixelColor.graya(value,a)`, and in indexed mode use palette indices.
+Writes replace pixels, including their alpha. A ramp is an ordered array
+of at least two colors. Gradients use only the supplied colors, with
+axis `"y"` by default or `"x"` for horizontal shading.
+
+| Inside the callback | Effect |
+| --- | --- |
+| `d:get(x,y)` | Read a staged pixel, or `nil` outside the canvas. |
+| `d:pixel(x,y,c)` | Set one pixel. |
+| `d:line(x,y,x2,y2,c)` | Draw a one-pixel line including both endpoints. |
+| `d:curve(x,y,cx,cy,x2,y2,c)` | Draw a quadratic Bézier with control point `(cx,cy)`. |
+| `d:rect(x,y,w,h,c,filled)` | Draw a rectangle. Omit `filled` for a border. |
+| `d:ellipse(x,y,w,h,c,filled)` | Draw an ellipse inside the given rectangle. |
+| `d:circle(x,y,r,c,filled)` | Draw a circle centered at `(x,y)`. |
+| `d:fill(x,y,c)` | Flood fill matching pixels connected by shared edges. |
+| `d:outline(c,diagonal)` | Outline nontransparent artwork by one pixel. Pass `true` to include diagonal neighbors. |
+| `d:gradient(x,y,w,h,ramp,axis)` | Paint a stepped gradient across the rectangle. |
+| `d:shade(x,y,w,h,ramp,axis)` | Paint the gradient only over nontransparent pixels. |
+
+For a complete example, open a blank 32×32 RGB sprite with no selection
+and preview the [mint potion](examples/mint-potion.lua) from the repository root.
+
+```sh
+python3 -c 'import json,sys; print(json.dumps(dict(op="run",render=True,program=sys.stdin.read())))' < docs/examples/mint-potion.lua | python3 misc/agent-control.py
 ```
 
 ## Connect another client

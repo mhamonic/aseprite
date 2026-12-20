@@ -53,7 +53,7 @@ local function proposed(sprite, plan, frame)
       if edit.key ~= "name" then target(edit.layer)[edit.key] = edit.after end
     end
     for _, edit in pairs(plan.images) do
-      if edit.frame == frame then target(edit.layer):cel(frame).image = edit.after end
+      if edit.frame == frame then edit.write(target(edit.layer):cel(frame)) end
     end
     return composite(copy, frame)
   end)

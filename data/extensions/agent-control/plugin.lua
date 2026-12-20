@@ -1,6 +1,6 @@
 local newSession = require "session"
 local poll = require "mailbox"
-local dialog
+local dialog, startup
 
 local function paint(gc, view)
   local width, height = gc.width, gc.height
@@ -39,20 +39,7 @@ local function paint(gc, view)
   end
 end
 
-local function start()
-  if dialog then return end
-  local choice = app.alert{
-    title="Start Agent Control?",
-    text={
-      "Anyone who can write to this session folder can run Lua in Aseprite.",
-      "Direct API writes can bypass preview and Undo. Use trusted code only."
-    },
-    buttons={ "Start", "Cancel" }
-  }
-  if choice ~= 1 then return end
-
-  local directory = app.fs.joinPath(app.fs.userConfigPath, "agent-" .. tostring(Uuid()))
-  assert(app.fs.makeDirectory(directory), "Cannot create the session folder")
+local function openPanel(directory, marker)
   local handle, close = newSession(directory)
   local pending, timer, view, summary
 
@@ -128,7 +115,7 @@ local function start()
       timer:stop()
       dialog = nil
       close()
-      if #app.fs.listFiles(directory) == 0 then
+      if app.fs.isDirectory(directory) and #app.fs.listFiles(directory) == 0 then
         app.fs.removeDirectory(directory)
       end
     end
@@ -152,18 +139,58 @@ local function start()
         :button{ id="discard", text="Discard", enabled=false, onclick=function() finish("discard") end }
         :button{ text="Stop", onclick=function() dialog:close() end }
         :show{ wait=false }
+  -- Do not poll until the launcher has handed us the session. A timeout
+  -- can remove the marker while Aseprite is asking for file access.
+  if marker and not os.rename(marker, app.fs.joinPath(directory, "ready")) then
+    dialog:close()
+    return
+  end
   timer:start()
+end
+
+local function start()
+  if dialog then return end
+  local choice = app.alert{
+    title="Start Agent Control?",
+    text={
+      "Anyone who can write to this session folder can run Lua in Aseprite.",
+      "Direct API writes can bypass preview and Undo. Use trusted code only."
+    },
+    buttons={ "Start", "Cancel" }
+  }
+  if choice ~= 1 then return end
+
+  local directory = app.fs.joinPath(app.fs.userConfigPath, "agent-" .. tostring(Uuid()))
+  assert(app.fs.makeDirectory(directory), "Cannot create the session folder")
+  openPanel(directory)
+end
+
+local function launch(directory)
+  startup:stop()
+  startup = nil
+  if dialog or not app.fs.isDirectory(directory) then return end
+  local marker = app.fs.joinPath(directory, "start")
+  local files = app.fs.listFiles(directory)
+  if #files ~= 1 or files[1] ~= "start" or not app.fs.isFile(marker) then return end
+  openPanel(directory, marker)
 end
 
 function init(plugin)
   if app.isUIAvailable then
     plugin:newCommand{
       id="AgentControl", title="Agent Control...", group="file_scripts",
-      onclick=start, onenabled=function() return dialog == nil end
+      onclick=start, onenabled=function() return dialog == nil and startup == nil end
     }
+    local directory = os.getenv("ASEPRITE_AGENT_LAUNCH")
+    if directory and app.fs.fileName(directory):match("^aseprite%-agent%-[%w_]+$") then
+      -- Let Aseprite finish opening any sprite passed on the command line.
+      startup = Timer{ interval=0.1, ontick=function() launch(directory) end }
+      startup:start()
+    end
   end
 end
 
 function exit(plugin)
+  if startup then startup:stop() end
   if dialog then dialog:close() end
 end

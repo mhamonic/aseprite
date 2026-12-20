@@ -14,32 +14,58 @@ editor, and the client timeout cannot interrupt a running program.
 
 ## Start a session
 
-1. Use a scripting-enabled GUI [build](../INSTALL.md) of this branch.
-   CMake includes the extension when you configure the build. To use an
-   existing compatible installation, zip the contents of
-   [agent-control](../data/extensions/agent-control) with `package.json`
-   at the archive root, name it `agent-control.aseprite-extension` and
-   add it under **Edit → Preferences → Extensions**.
-2. Open a sprite, choose **File → Agent Control…** and click **Start**.
-   Aseprite may ask for file access to exchange requests and responses.
-   The extension creates a fresh directory under your Aseprite user
-   configuration folder. It opens no network port.
-3. Click **Copy session path** or select the path in the Session field.
-   In a terminal at the repository root, set the variable below to that path.
-   The client uses Python 3.8+ and its standard library.
+Use a scripting-enabled GUI [build](../INSTALL.md) of this branch.
+CMake includes the extension when you configure the build. To use an
+existing compatible installation, zip the contents of
+[agent-control](../data/extensions/agent-control) with `package.json`
+at the archive root, name it `agent-control.aseprite-extension` and
+add it under **Edit → Preferences → Extensions**.
+
+The client uses Python 3.8+ and its standard library. Run it from the
+repository root. Both startup methods open a visible panel and use a
+fresh local directory with no network port. Aseprite may ask for file
+access to exchange requests and responses.
+
+### Launch from an agent or terminal
+
+With extension 0.3.0 or later, `--launch` explicitly enables trusted Lua
+for a new GUI instance. It skips the **Start** prompt for this launch
+only. Set `ASEPRITE` to the executable if `aseprite` is outside your PATH.
+
+```sh
+export ASEPRITE="$PWD/build/agent-gui/bin/aseprite"  # Adjust for your build.
+ASEPRITE_AGENT_DIR=$(python3 misc/agent-control.py --launch tests/sprites/point2frames.aseprite) &&
+  export ASEPRITE_AGENT_DIR
+```
+
+Omit the sprite path to start with the home screen. The launcher prints
+only the session path on success. An agent can pass it to `--session`
+on later calls. The directory is private and temporary. A launch timeout
+(default 30 seconds, adjustable with `--timeout`) cancels the pending
+start and leaves the editor open. Ordinary launches keep their usual
+behavior.
+
+### Connect to an open editor
+
+Open a sprite, choose **File → Agent Control…** and click **Start**.
+Click **Copy session path** or select the path in the Session field.
+This directory is under your Aseprite user configuration folder.
 
 ```sh
 export ASEPRITE_AGENT_DIR='/paste/the/session/path/here'
+```
+
+### Check the connection
+
+With a sprite open, try a read-only request.
+
+```sh
 python3 misc/agent-control.py '{"op":"run","program":"return tostring(#sprite.cels) .. \" cels\""}'
 ```
 
 Each call accepts one JSON object as an argument or on standard input.
 Use one client at a time. Close the panel to stop accepting requests and
 release the pending preview. Starting again creates a different directory.
-
-To open the prompt when launching Aseprite, call
-`app.command.AgentControl()` from a GUI startup script passed with
-`--script`. The **Start** confirmation still appears once per session.
 
 ## Preview and apply
 
@@ -180,4 +206,5 @@ With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
 run `cd tests && bash run-tests.sh agent_control`. The test exercises
 the live Lua API, preview validation, the file exchange, frame rendering,
 PNG cleanup and Undo/Redo. It compares the proposed frame with the
-rendered result after Apply.
+rendered result after Apply. The startup test drives the panel callbacks
+in batch mode to check launch, cancellation and cleanup.

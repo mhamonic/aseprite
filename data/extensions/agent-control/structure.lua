@@ -1,6 +1,7 @@
 -- Structural commands are frozen during run. Replay the same commands on
 -- a disposable sprite for review and on the original inside Apply.
 local structure = {}
+local animation = require "animation"
 
 -- A frame or group edit can affect many otherwise untargeted cels.
 -- Compare a structural snapshot locally, including pixel writes that
@@ -38,7 +39,8 @@ function structure.validate(plan)
   layers(sprite)
   for _,frame in ipairs(sprite.frames) do check(frame.duration) end
   for _,tag in ipairs(sprite.tags) do
-    check(tag, tag.name, tag.fromFrame.frameNumber, tag.toFrame.frameNumber, tag.aniDir, tag.repeats)
+    check(tag, tag.name, tag.fromFrame.frameNumber, tag.toFrame.frameNumber,
+          tag.aniDir, tag.repeats, tag.color.rgbaPixel, tag.data)
   end
   local cels = sprite.cels
   check(#cels)
@@ -134,9 +136,12 @@ function structure.replay(plan, sprite)
     end
   end
   map(plan.sprite, sprite)
+  -- Tag indices can change when an earlier operation adjusts a range.
+  local tags = {}
+  for i,tag in ipairs(sprite.tags) do tags[i] = tag end
   local changed = 0
   for _,step in ipairs(plan.steps) do
-    if step(sprite, targets) ~= false then changed = changed+1 end
+    if step(sprite, targets, tags) ~= false then changed = changed+1 end
   end
   if plan.structuralChanges == nil then
     plan.structuralChanges = changed
@@ -224,6 +229,8 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
     return plan.frames or #source.frames
   end
 
+  animation.install(stage, source, queue, function(index) return checkIndex(index, frameCount()) end)
+
   local function timeline(step)
     -- All layers must be editable. Check once in the snapshot traversal
     -- even when a program generates many frames in one loop.
@@ -251,6 +258,19 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
   function stage.moveFrame(from, to)
     from, to = checkIndex(from, frameCount()), checkIndex(to, frameCount())
     if from ~= to then timeline(function(sprite) moveFrame(sprite, from, to) end) end
+  end
+
+  function stage.duration(index, ms)
+    index = checkIndex(index, frameCount())
+    assert(type(ms) == "number" and math.tointeger(ms) == ms and ms >= 1 and ms <= 65535,
+           "Expected a duration of 1..65535 milliseconds")
+    timeline(function(sprite)
+      local frame = sprite.frames[index]
+      if frame.duration == ms/1000 then return false end
+      -- Aseprite truncates seconds * 1000. Stay inside the requested
+      -- millisecond even when floating point conversion rounds down.
+      frame.duration = (ms + 0.01)/1000
+    end)
   end
 
   local function position(p)

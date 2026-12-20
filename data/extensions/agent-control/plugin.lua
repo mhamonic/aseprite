@@ -31,7 +31,9 @@ local function paint(gc, view)
     end
     gc:drawImage(image, 0, 0, image.width, image.height, left, top, w, h)
   end
-  if view.preview then
+  if view.motion then
+    draw(view.motion, 0, width, view.title)
+  elseif view.preview then
     local added = view.live_frame_count and view.frame > view.live_frame_count
     local removed = view.preview_frame_count and view.frame > view.preview_frame_count
     draw(view.live, 0, width // 2, added and "Live (no frame)" or "Live")
@@ -42,16 +44,66 @@ local function paint(gc, view)
 end
 
 local function openPanel(directory, marker)
-  local handle, close = newSession(directory)
+  local handle, close, playback = newSession(directory)
   local pending, timer, view, summary
+  local player, nextFrame, playingSprite
 
   local function count(n)
     return n .. (n == 1 and " change" or " changes")
   end
 
+  local function display(images)
+    view = images
+    local frame = view and view.frame or (app.frame and app.frame.frameNumber or 1)
+    local details = ""
+    if view then
+      details = "of " .. view.frame_count
+      if view.live then
+        details = details .. "    " .. view.live.width .. " x " .. view.live.height
+      end
+      if view.duration_ms then
+        local before = view.live_duration_ms and view.live_duration_ms .. " -> " or ""
+        details = details .. "    " .. before .. view.duration_ms .. " ms"
+      end
+      if view.preview then
+        details = details .. "    " .. view.pixels_changed ..
+                  (view.pixels_changed == 1 and " pixel changed" or " pixels changed")
+      end
+    end
+    dialog:modify{ id="frame", text=tostring(frame) }
+    dialog:modify{ id="details", text=details }
+    dialog:modify{ id="prev", enabled=frame > 1 }
+    local frames = view and view.frame_count or (app.sprite and #app.sprite.frames or 0)
+    dialog:modify{ id="next", enabled=frame < frames }
+    dialog:repaint()
+  end
+
+  local function stopPlayback()
+    player:stop()
+    nextFrame, playingSprite = nil, nil
+    if dialog then dialog:modify{ id="stopPlayback", enabled=false } end
+  end
+
+  local function advance()
+    player:stop()
+    if not dialog or app.sprite ~= playingSprite or not nextFrame then return stopPlayback() end
+    local images = nextFrame()
+    if not images then return stopPlayback() end
+    display(images)
+    player.interval = (images.duration_ms+0.01)/1000
+    player:start()
+  end
+
+  local function startPlayback(clip)
+    playingSprite, nextFrame = app.sprite, clip
+    dialog:modify{ id="stopPlayback", enabled=true }
+    advance()
+  end
+
   local function show(result, id, images)
     if not result or not dialog then return end
-    pending, view = id, images
+    stopPlayback()
+    pending = id
     if not id then summary = nil end
     if result.changes then summary = count(result.changes) .. "  " .. result.summary end
     local text
@@ -67,23 +119,21 @@ local function openPanel(directory, marker)
       text = "Applied " .. count(result.applied)
     end
     dialog:modify{ id="status", text=text:gsub("%c", " ") }
-    local frame = view and view.frame or (app.frame and app.frame.frameNumber or 1)
-    local details = ""
-    if view then
-      details = "of " .. view.frame_count .. "    " .. view.live.width .. " x " .. view.live.height
-      if view.preview then
-        details = details .. "    " .. view.pixels_changed ..
-                  (view.pixels_changed == 1 and " pixel changed" or " pixels changed")
-      end
-    end
-    dialog:modify{ id="frame", text=tostring(frame) }
-    dialog:modify{ id="details", text=details }
-    dialog:modify{ id="prev", enabled=frame > 1 }
-    local frames = view and view.frame_count or (app.sprite and #app.sprite.frames or 0)
-    dialog:modify{ id="next", enabled=frame < frames }
     dialog:modify{ id="apply", enabled=id ~= nil }
     dialog:modify{ id="discard", enabled=id ~= nil }
-    dialog:repaint()
+    if images and images.playback then
+      startPlayback(images.playback)
+    else
+      display(images)
+    end
+  end
+
+  local function play(selected)
+    stopPlayback()
+    local clip, err = playback(selected)
+    if not clip then return show({ok=false, error=err}, pending) end
+    dialog:modify{ id="status", text=(summary or "Live sprite"):gsub("%c", " ") }
+    startPlayback(clip)
   end
 
   local function review(offset)
@@ -112,11 +162,13 @@ local function openPanel(directory, marker)
   end
 
   timer = Timer{ interval=0.2, ontick=tick }
+  player = Timer{ ontick=advance }
   dialog = Dialog{
     title="Agent Control",
     onclose=function()
       timer:stop()
       dialog = nil
+      stopPlayback()
       close()
       if app.fs.isDirectory(directory) and #app.fs.listFiles(directory) == 0 then
         app.fs.removeDirectory(directory)
@@ -137,6 +189,10 @@ local function openPanel(directory, marker)
         :button{ id="next", text=">", enabled=false, onclick=function() review(1) end }
         :button{ text="Review", onclick=function() review(0) end }
         :label{ id="details", text="" }
+        :newrow()
+        :button{ text="Play all", onclick=function() play() end }
+        :button{ text="Play tag", onclick=function() play(dialog.data.frame) end }
+        :button{ id="stopPlayback", text="Stop playback", enabled=false, onclick=stopPlayback }
         :newrow()
         :button{ id="apply", text="Apply", enabled=false, onclick=function() finish("apply") end }
         :button{ id="discard", text="Discard", enabled=false, onclick=function() finish("discard") end }

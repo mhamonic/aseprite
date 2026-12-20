@@ -3,8 +3,8 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can review frames in Aseprite or request a small PNG when the
-agent needs visual feedback.
+ID. You can review frames and play staged animations in Aseprite or
+request a small PNG when the agent needs visual feedback.
 
 **Only run trusted code.** Anyone who can write to the session directory
 can run Lua in the editor and request Apply. Direct writes through the
@@ -128,7 +128,9 @@ python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","frame":2,"max
 
 * `frame` starts at 1 and defaults to the active frame. The reply gives
   `frame`, `frame_count`, and the exported PNG's `width` and `height`.
-  Omit `max_size` to export at full resolution.
+  Omit `max_size` to export at full resolution. `duration_ms` is the
+  duration of the rendered frame if present. A changed or removed
+  duration also returns the previous value in `live_duration_ms`.
 * If the frame count changes, `frame_count` is the larger of
   `live_frame_count` and `preview_frame_count`. Review compares the
   same frame number on each side. A missing frame appears transparent
@@ -250,6 +252,66 @@ layer tree, frame timing, tags, cel state and pixels, storing linked image
 bytes once. Review and Apply check it and the Undo count. This uses extra
 memory on large sprites and can reject unrelated edits. The snapshot and
 the list of changes stay inside Aseprite.
+
+## Animate and play a preview
+
+With extension 0.6.0 or later, an agent can generate an animation and
+start playback in the panel with one `run`. On a blank 48×48 RGB sprite
+with one frame and no selection, try the [bouncing jelly](examples/bounce.lua).
+It draws nine poses on separate body and shadow layers, holds the top
+of the jump and uses a ping-pong tag for the return trip.
+
+```sh
+python3 -c 'import json,sys; print(json.dumps(dict(op="run",play="tag",frame=2,args={"height":20},program=sys.stdin.read())))' < docs/examples/bounce.lua | python3 misc/agent-control.py
+```
+
+The reply contains the usual summary, change count and preview ID.
+Playback stays local and writes no PNGs unless you also request
+`"render":true`. Apply saves the entire edit in one Undo step. Discard
+leaves the original sprite alone.
+
+| Staging call | Effect |
+| --- | --- |
+| `stage.duration(frame, ms)` | Set an integer duration of 1 to 65,535 milliseconds. Native `Frame.duration` reads seconds. |
+| `stage.newTag(name, first, last, options)` | Mark an inclusive range. Return a handle for other tag calls in the same run. |
+| `stage.tag(tag, patch)` | Change fields on a native tag or a new tag handle. |
+| `stage.deleteTag(tag)` | Remove the tag and keep the frames. |
+
+Use `aniDir`, `repeats` and `color` in the optional tag options table.
+Patches can also set `name`, `fromFrame` and `toFrame`. A changed patch
+counts once. Directions are `AniDir.FORWARD`, `AniDir.REVERSE`,
+`AniDir.PING_PONG` and `AniDir.PING_PONG_REVERSE`. Repeats range from 0
+to 65,535. Use a native `Color` for the timeline label.
+
+These calls follow the same order as structural edits. Create the frames
+before adding the tag to keep later insertions from extending its range.
+For example, this program adjusts a tag and slows the last frame.
+
+```lua
+local tag = assert(sprite.tags[1], "Choose a sprite with a tag")
+stage.tag(tag, {name="Turn", aniDir=AniDir.PING_PONG, repeats=2})
+stage.duration(tag.toFrame.frameNumber, 180)
+return "Play Turn forward and back"
+```
+
+### Playback controls
+
+* **Play all** or `"play":"all"` loops forward from frame 1 using the
+  frame durations and ignoring tags.
+* **Play tag** or `"play":"tag"` plays the shortest tag containing the
+  chosen frame, starting at the endpoint set by its direction. In a
+  request, set `frame` or use the editor's active frame by default.
+  Only the selected tag controls playback. Zero repeats loops continuously.
+  Each ping-pong pass counts once and shares its turning frame with the
+  next pass.
+* The buttons play the pending preview or the live sprite when no preview
+  is pending. **Stop playback** keeps the preview available. Review, Apply,
+  Discard and new requests also stop playback.
+
+The panel snapshots the chosen range when playback starts, using small
+frame images and reducing their resolution for long clips. Preparing a
+large animation can briefly block the editor. Display timing depends on
+the UI timer. The active frame stays put and Apply checks for edits again.
 
 ## Draw on a cel
 
@@ -386,5 +448,7 @@ With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
 run `cd tests && bash run-tests.sh agent_control`. The test exercises
 the live Lua API, preview validation, the file exchange, frame rendering,
 PNG cleanup and Undo/Redo. It compares the proposed frame with the
-rendered result after Apply. The startup test drives the panel callbacks
-in batch mode to check launch, cancellation and cleanup.
+rendered result after Apply. The animation test compares the bounce
+example with the applied composite and timing. The startup test drives
+the panel callbacks in batch mode to check launch, playback, cancellation
+and cleanup.

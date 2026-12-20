@@ -1,7 +1,7 @@
 -- A session stores native targets, their original values, and frozen edits.
 -- Apply never runs the agent's program a second time.
 
-local renderFrame = require "render"
+local renderer = require "render"
 local draw = require "drawing"
 local structure = require "structure"
 
@@ -206,7 +206,7 @@ return function(directory)
   local function render(request, plan, panelOnly)
     local sprite = assert(app.sprite, "Open a sprite first")
     local limit = request.max_size
-    local view = renderFrame(sprite, plan, request.frame)
+    local view = renderer.frame(sprite, plan, request.frame)
     local image = view.preview or view.live
     if limit and math.max(image.width, image.height) > limit then
       local scale = limit / math.max(image.width, image.height)
@@ -216,7 +216,8 @@ return function(directory)
     end
     local result = {
       ok=true, width=image.width, height=image.height,
-      frame=view.frame, frame_count=view.frame_count, pixels_changed=view.pixels_changed
+      frame=view.frame, frame_count=view.frame_count, pixels_changed=view.pixels_changed,
+      duration_ms=view.duration_ms, live_duration_ms=view.live_duration_ms
     }
     if view.preview_frame_count then
       result.live_frame_count = view.live_frame_count
@@ -247,14 +248,30 @@ return function(directory)
     end
     if request.op == "run" then
       assert(request.render == nil or type(request.render) == "boolean", "Expected boolean render")
+      assert(request.play == nil or request.play == "all" or request.play == "tag",
+             "Expected play to be all or tag")
       local plan = preview(request)
       local result, view = { ok=true, preview_id=plan.id }
+      local clip
+      if request.play then
+        local selected
+        if request.play == "tag" then
+          selected = request.frame
+          if selected == nil then selected = app.frame.frameNumber end
+        end
+        clip = renderer.playback(plan.sprite, plan, selected)
+      end
       if request.render then
         result, view = render(request, plan, panelOnly)
-      elseif plan.steps then
+      elseif plan.steps and not clip then
         -- Even summary-only structural previews must detect collisions
         -- and invalid combinations of edits before issuing a preview ID.
-        renderFrame(plan.sprite, plan, nil, true)
+        renderer.check(plan)
+      end
+      -- The clip stays with the panel. Only result crosses the mailbox.
+      if clip then
+        view = view or {}
+        view.playback = clip
       end
       pending = plan
       result.summary, result.changes = plan.summary, plan.changes
@@ -277,18 +294,26 @@ return function(directory)
     return { ok=true, applied=plan.changes }
   end
 
+  local function message(err)
+    local text = tostring(err):gsub("^.-%.lua:%d+: ", "")
+    if not utf8.len(text) then return "Invalid UTF-8 in error" end
+    local cut = utf8.offset(text, 241)
+    return cut and text:sub(1, cut - 1) or text
+  end
+
   local function handle(input, panelOnly)
     local ok, result, view = pcall(dispatch, input, panelOnly)
-    if not ok then
-      local message = tostring(result):gsub("^.-session%.lua:%d+: ", "")
-      message = message:gsub("^.-drawing%.lua:%d+: ", "")
-      message = message:gsub("^.-structure%.lua:%d+: ", "")
-      message = message:gsub("^.-render%.lua:%d+: ", "")
-      if not utf8.len(message) then message = "Invalid UTF-8 in error" end
-      local cut = utf8.offset(message, 241)
-      result = { ok=false, error=cut and message:sub(1, cut - 1) or message }
-    end
+    if not ok then result = { ok=false, error=message(result) } end
     return result, pending and pending.id, view
   end
-  return handle, close
+
+  local function playback(selected)
+    local ok, clip = pcall(function()
+      if pending then validate(pending) end
+      return renderer.playback(assert(app.sprite, "Open a sprite first"), pending, selected)
+    end)
+    if not ok then return nil, message(clip) end
+    return clip
+  end
+  return handle, close, playback
 end

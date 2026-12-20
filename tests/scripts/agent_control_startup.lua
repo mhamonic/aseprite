@@ -9,12 +9,16 @@ local folder = fs.joinPath(fs.userConfigPath, "aseprite-agent-test_" .. tostring
 local marker, ready = fs.joinPath(folder, "start"), fs.joinPath(folder, "ready")
 local command, timer, panel, prompted, launchPath
 local env = setmetatable({
-  app = { fs=fs, isUIAvailable=true, alert=function() prompted=true return 2 end },
+  app = setmetatable({ fs=fs, isUIAvailable=true, alert=function() prompted=true return 2 end },
+                     { __index=function(_, key) return app[key] end }),
   os = { getenv=function(key) if key == "ASEPRITE_AGENT_LAUNCH" then return launchPath end end,
          rename=os.rename },
   Timer = function(t)
-    function t:start() timer = self end
-    function t:stop() if timer == self then timer = nil end end
+    function t:start() self.isRunning = true timer = self end
+    function t:stop()
+      self.isRunning = false
+      if timer == self then timer = nil end
+    end
     return t
   end,
   Dialog = function(d)
@@ -28,12 +32,14 @@ local env = setmetatable({
     end
     function d:modify(t)
       if t.id == "frame" then self.data.frame = tonumber(t.text) end
+      if t.id == "status" then self.data.status = t.text end
       if self.buttons[t.id] then self.buttons[t.id].enabled = t.enabled end
     end
     function d:repaint()
       self.labels = {}
       self.paint{context={
-        width=338, height=148, fillRect=function() end, drawImage=function() end,
+        width=338, height=148, fillRect=function() end,
+        drawImage=function(_, image) self.image = image end,
         measureText=function() return {width=50} end,
         fillText=function(_, text) self.labels[text] = true end
       }}
@@ -85,12 +91,18 @@ assert(os.remove(ready))
 -- Review can reach a new frame even though it doesn't exist in the
 -- live document. It can also show the live side of a deleted frame.
 local sprite = Sprite(4,4)
-local function request(program)
+local poll = timer
+local function request(program, play, frame)
   local file = assert(io.open(queued, "wb"))
-  file:write(json.encode{op="run", program=program})
+  file:write(json.encode{op="run", program=program, play=play, frame=frame})
   file:close()
-  timer.ontick()
-  assert(os.remove(queued:gsub("%.request$", ".response")))
+  poll.ontick()
+  local response = queued:gsub("%.request$", ".response")
+  file = assert(io.open(response, "rb"))
+  local result = json.decode(file:read("a"))
+  file:close()
+  assert(result.ok and result.preview_id and not result.preview_image)
+  assert(os.remove(response))
   assert(panel.buttons.apply.enabled)
 end
 request("stage.newFrame()")
@@ -107,9 +119,94 @@ panel.buttons.Review.onclick()
 assert(panel.labels.Live and panel.labels["Preview (no frame)"])
 panel.buttons.discard.onclick()
 assert(#sprite.frames == 2 and not panel.buttons.apply.enabled)
-sprite:close()
+
+-- The panel plays a local snapshot at native frame durations without
+-- changing the editor's current frame or pausing mailbox polling.
+sprite.frames[1].duration = 0.035
+sprite.frames[2].duration = 0.14
+sprite.layers[1]:cel(1).image:drawPixel(0,0,0xffffffff)
+local active = app.frame
+panel.buttons["Play all"].onclick()
+local player = timer
+assert(player ~= poll and player.isRunning and poll.isRunning)
+assert(panel.data.frame == 1 and panel.image:getPixel(0,0) == 0xffffffff)
+assert(math.floor(player.interval*1000) == 35)
+player.ontick()
+assert(panel.data.frame == 2 and panel.image:isEmpty() and math.floor(player.interval*1000) == 140)
+player.ontick()
+assert(panel.data.frame == 1 and app.frame == active)
+panel.buttons.stopPlayback.onclick()
+assert(not player.isRunning and poll.isRunning)
+assert(#fs.listFiles(folder) == 0)
+
+-- A pending animation plays the proposed image even when a different
+-- frame was selected. Review interrupts playback, preserving Apply.
+request([[
+  stage.draw(sprite.layers[1]:cel(1), function(d) d:pixel(1,1,0xffffffff) end)
+]])
+panel.data.frame = 2
+panel.buttons["Play all"].onclick()
+assert(panel.labels.Preview and panel.image:getPixel(1,1) == 0xffffffff)
+assert(sprite.layers[1]:cel(1).image:getPixel(1,1) == 0 and #app.sprites == 1)
+assert(app.frame == active and player.isRunning)
+panel.buttons.Review.onclick()
+assert(not player.isRunning and panel.labels.Live and panel.labels.Preview)
+panel.buttons.apply.onclick()
+assert(sprite.layers[1]:cel(1).image:getPixel(1,1) == 0xffffffff)
+
+-- Play the shortest tag containing the chosen frame, starting at its
+-- directed endpoint. Two ping-pong passes share the turning frame.
+request([[
+  stage.newFrame()
+  stage.newFrame()
+  stage.duration(3,1001)
+  stage.newTag("Outer",1,4)
+  stage.newTag("Inner",2,4,{aniDir=AniDir.PING_PONG_REVERSE,repeats=2})
+]])
+panel.data.frame = 3
+panel.buttons["Play tag"].onclick()
+for _,frame in ipairs{4,3,2,3,4} do
+  assert(panel.data.frame == frame and player.isRunning and panel.labels["Preview - Inner"])
+  if frame == 3 then assert(math.floor(player.interval*1000) == 1001) end
+  player.ontick()
+end
+assert(not player.isRunning and not panel.buttons.stopPlayback.enabled)
+assert(#sprite.frames == 2 and #sprite.tags == 0 and #app.sprites == 1)
+assert(panel.buttons.apply.enabled and #fs.listFiles(folder) == 0)
+panel.buttons.discard.onclick()
+
+-- Automatic playback in the same run doesn't export frames. Zero
+-- repeats loops until another request replaces the pending preview.
+request("stage.newTag('Back',1,2,{aniDir=AniDir.REVERSE})", "tag", 1)
+for _,frame in ipairs{2,1,2,1,2} do
+  assert(player.isRunning and poll.isRunning and panel.data.frame == frame)
+  player.ontick()
+end
+request("stage.newFrame()", "all")
+assert(player.isRunning and panel.data.frame == 1)
+player.ontick()
+player.ontick()
+assert(panel.data.frame == 3 and #sprite.frames == 2 and #fs.listFiles(folder) == 0)
+request("return 'Replaced'")
+assert(not player.isRunning and poll.isRunning)
+panel.buttons.discard.onclick()
+
+-- Invalid playback reports a short message in the panel. A stale
+-- preview cannot be played or applied and closing stops both timers.
+panel.buttons["Play tag"].onclick()
+assert(not player.isRunning and panel.data.status == "Choose a frame inside a tag")
+request("stage.duration(1,70)")
+sprite.frames[1].duration = 0.12
+panel.buttons["Play all"].onclick()
+assert(not player.isRunning and panel.data.status == "Sprite structure or content changed")
+panel.buttons.apply.onclick()
+assert(sprite.frames[1].duration == 0.12 and not panel.buttons.apply.enabled)
+panel.buttons["Play all"].onclick()
+assert(player.isRunning and panel.data.status == "Live sprite")
 panel:close()
-assert(not timer and not fs.isDirectory(folder) and command.onenabled())
+assert(not player.isRunning and not poll.isRunning and not fs.isDirectory(folder))
+assert(command.onenabled())
+sprite:close()
 command.onclick()
 assert(prompted and not panel and not timer)
 

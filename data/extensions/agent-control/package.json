@@ -1,8 +1,8 @@
 {
   "name": "agent-control",
   "displayName": "Agent Control",
-  "description": "Run trusted local Lua programs and preview edits to the active sprite.",
-  "version": "0.1.0",
+  "description": "Run trusted local Lua and compare staged edits with the live sprite before applying.",
+  "version": "0.2.0",
   "publisher": "mhamonic",
   "categories": ["Scripts"],
   "contributes": {

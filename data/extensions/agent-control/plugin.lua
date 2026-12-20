@@ -2,6 +2,43 @@ local newSession = require "session"
 local poll = require "mailbox"
 local dialog
 
+local function paint(gc, view)
+  local width, height = gc.width, gc.height
+  local ink = Color{ r=231, g=232, b=236 }
+  local tiles = { Color{ r=70, g=72, b=82 }, Color{ r=88, g=90, b=100 } }
+  local function label(text, x, y)
+    gc.color = ink
+    gc:fillText(text, x - gc:measureText(text).width // 2, y)
+  end
+  gc.color = Color{ r=39, g=40, b=48 }
+  gc:fillRect(Rectangle(0, 0, width, height))
+  if not view then
+    label("Select Review to inspect a frame", width // 2, height // 2 - 5)
+    return
+  end
+  local function draw(image, x, area, title)
+    local scale = math.min((area - 12) / image.width, (height - 24) / image.height)
+    if scale >= 1 then scale = math.floor(scale) end
+    local w = math.max(1, math.floor(image.width * scale))
+    local h = math.max(1, math.floor(image.height * scale))
+    label(title, x + area // 2, 4)
+    local left, top = x + (area - w) // 2, 18 + (height - 22 - h) // 2
+    for y = 0, h - 1, 8 do
+      for dx = 0, w - 1, 8 do
+        gc.color = tiles[1 + (dx // 8 + y // 8) % 2]
+        gc:fillRect(Rectangle(left + dx, top + y, math.min(8, w - dx), math.min(8, h - y)))
+      end
+    end
+    gc:drawImage(image, 0, 0, image.width, image.height, left, top, w, h)
+  end
+  if view.preview then
+    draw(view.live, 0, width // 2, "Live")
+    draw(view.preview, width // 2, width // 2, "Preview")
+  else
+    draw(view.live, 0, width, "Live")
+  end
+end
+
 local function start()
   if dialog then return end
   local choice = app.alert{
@@ -16,29 +53,52 @@ local function start()
 
   local directory = app.fs.joinPath(app.fs.userConfigPath, "agent-" .. tostring(Uuid()))
   assert(app.fs.makeDirectory(directory), "Cannot create the session folder")
-  local handle = newSession()
-  local pending, timer
+  local handle, close = newSession(directory)
+  local pending, timer, view, summary
 
   local function count(n)
     return n .. (n == 1 and " change" or " changes")
   end
 
-  local function show(result, id)
+  local function show(result, id, images)
     if not result or not dialog then return end
-    pending = id
+    pending, view = id, images
+    if not id then summary = nil end
+    if result.changes then summary = count(result.changes) .. "  " .. result.summary end
     local text
     if not result.ok then
       text = result.error
     elseif result.preview_id then
-      text = count(result.changes) .. "  " .. result.summary
+      text = summary
+    elseif images then
+      text = id and "Live sprite. Select Review to see pending changes." or "Live sprite"
     elseif result.discarded then
       text = "Preview discarded"
     else
       text = "Applied " .. count(result.applied)
     end
     dialog:modify{ id="status", text=text:gsub("%c", " ") }
+    local frame = view and view.frame or (app.frame and app.frame.frameNumber or 1)
+    local details = ""
+    if view then
+      details = "of " .. view.frame_count .. "    " .. view.live.width .. " x " .. view.live.height
+      if view.preview then
+        details = details .. "    " .. view.pixels_changed ..
+                  (view.pixels_changed == 1 and " pixel changed" or " pixels changed")
+      end
+    end
+    dialog:modify{ id="frame", text=tostring(frame) }
+    dialog:modify{ id="details", text=details }
+    dialog:modify{ id="prev", enabled=frame > 1 }
+    dialog:modify{ id="next", enabled=app.sprite ~= nil and frame < #app.sprite.frames }
     dialog:modify{ id="apply", enabled=id ~= nil }
     dialog:modify{ id="discard", enabled=id ~= nil }
+    dialog:repaint()
+  end
+
+  local function review(offset)
+    local frame = dialog.data.frame + offset
+    show(handle(json.encode{ op="render", frame=frame, preview_id=pending }, true))
   end
 
   local function finish(op)
@@ -50,10 +110,10 @@ local function start()
   local function tick()
     -- Aseprite's permission prompts can run a nested UI event loop.
     timer:stop()
-    local ok, result, id = pcall(poll, directory, handle)
+    local ok, result, id, images = pcall(poll, directory, handle)
     if not dialog then return end
     if ok then
-      show(result, id)
+      show(result, id, images)
       timer:start()
     else
       dialog:close()
@@ -67,6 +127,7 @@ local function start()
     onclose=function()
       timer:stop()
       dialog = nil
+      close()
       if #app.fs.listFiles(directory) == 0 then
         app.fs.removeDirectory(directory)
       end
@@ -78,6 +139,14 @@ local function start()
         :button{ text="Copy session path", onclick=function() app.clipboard.text = directory end }
         :newrow()
         :entry{ id="status", label="Last request", text="Waiting for a request" }
+        :newrow()
+        :canvas{ width=338, height=148, autoscaling=true, onpaint=function(ev) paint(ev.context, view) end }
+        :newrow()
+        :number{ id="frame", label="Frame", text=tostring(app.frame and app.frame.frameNumber or 1) }
+        :button{ id="prev", text="<", enabled=false, onclick=function() review(-1) end }
+        :button{ id="next", text=">", enabled=false, onclick=function() review(1) end }
+        :button{ text="Review", onclick=function() review(0) end }
+        :label{ id="details", text="" }
         :newrow()
         :button{ id="apply", text="Apply", enabled=false, onclick=function() finish("apply") end }
         :button{ id="discard", text="Discard", enabled=false, onclick=function() finish("discard") end }

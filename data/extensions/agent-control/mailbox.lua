@@ -16,11 +16,11 @@ return function(directory, handle)
       file:close()
       assert(os.remove(claimed))
       local output = assert(io.open(path .. ".tmp", "wb"))
-      local result, pending = handle(input)
+      local result, pending, view = handle(input)
       assert(output:write(json.encode(result)))
       assert(output:close())
       assert(os.rename(path .. ".tmp", path .. ".response"))
-      return result, pending
+      return result, pending, view
     end
   end
 end

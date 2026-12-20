@@ -2,7 +2,9 @@
 
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
-The client receives a summary, a change count and a preview ID.
+By default the client receives a summary, a change count and a preview
+ID. You can review frames in Aseprite or request a small PNG when the
+agent needs visual feedback.
 
 **Only run trusted code.** Anyone who can write to the session directory
 can run Lua in the editor and request Apply. Direct writes through the
@@ -34,6 +36,10 @@ python3 misc/agent-control.py '{"op":"run","program":"return tostring(#sprite.ce
 Each call accepts one JSON object as an argument or on standard input.
 Use one client at a time. Close the panel to stop accepting requests and
 release the pending preview. Starting again creates a different directory.
+
+To open the prompt when launching Aseprite, call
+`app.command.AgentControl()` from a GUI startup script passed with
+`--script`. The **Start** confirmation still appears once per session.
 
 ## Preview and apply
 
@@ -71,6 +77,47 @@ before writing anything. Aseprite groups the stored changes into
 **Apply agent preview** in Undo History. Read-only and unchanged
 previews create no Undo entry. The client prints errors as JSON with
 `ok: false` and exits with status 1 for rejected requests.
+
+## Review a frame
+
+Click **Review** to compare the live frame with the pending preview in
+Aseprite. Enter a frame number or use **<** and **>** to navigate.
+This stays local and writes no PNG. With no pending edits, Review shows
+the live sprite. The panel shows a snapshot. Click **Review** again to
+refresh it after editing.
+
+For agent feedback, request just the frame you need. The reply contains
+a local file path. Only send the image to a model if it needs to see it.
+
+```sh
+# Inspect the live first frame at up to 128 pixels on the longest side.
+python3 misc/agent-control.py '{"op":"render","frame":1,"max_size":128}'
+
+# Stage an edit and get a preview of the active frame in one call.
+python3 misc/agent-control.py '{"op":"run","program":"stage.layer(app.layer,{opacity=128}) return \"Dim layer\"","render":true,"max_size":128}'
+
+# Inspect another frame of the same edit using the returned ID.
+python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","frame":2,"max_size":128}'
+```
+
+* `frame` starts at 1 and defaults to the active frame. The reply gives
+  `frame`, `frame_count`, and the exported PNG's `width` and `height`.
+  Omit `max_size` to export at full resolution.
+* A live render returns `image`. A staged render returns `preview_image`
+  and `pixels_changed`, the number of pixels whose composited RGBA value
+  differs at full resolution on that frame. Renaming a layer, editing a
+  hidden cel or changing another frame can leave the count at zero.
+* Rendering a pending ID checks the staged targets again. The program
+  runs only once and the ID stays available for Apply or Discard.
+  A live render also leaves the pending preview intact.
+* The session keeps one live and one preview PNG. Exporting another of
+  the same kind replaces it. Closing the panel removes both files.
+
+For visual edits the extension briefly activates a temporary copy of
+the sprite to use Aseprite's compositor. This can trigger document
+events and use extra memory for large animations. It restores the active
+sprite, layer and frame. A timeline selection of individual cels may
+return as a frame selection because Lua cannot set the cel range directly.
 
 ## Write a program
 
@@ -131,4 +178,6 @@ retrying.
 
 With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
 run `cd tests && bash run-tests.sh agent_control`. The test exercises
-the live Lua API, preview validation, the file exchange and Undo/Redo.
+the live Lua API, preview validation, the file exchange, frame rendering,
+PNG cleanup and Undo/Redo. It compares the proposed frame with the
+rendered result after Apply.

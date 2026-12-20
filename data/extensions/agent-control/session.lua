@@ -1,6 +1,13 @@
 -- A session stores native targets, their original values, and frozen edits.
 -- Apply never runs the agent's program a second time.
 
+local renderFrame = require "render"
+
+-- Aseprite builds can round fractional values in math.tointeger().
+local function isInteger(value)
+  return type(value) == "number" and math.tointeger(value) == value
+end
+
 local function checkLayer(sprite, layer)
   assert(type(layer) == "userdata" and layer.sprite == sprite and (layer.isImage or layer.isGroup),
          "Expected a layer of the active sprite")
@@ -69,7 +76,7 @@ local function preview(request)
       if key == "name" then
         assert(type(value) == "string" and not value:find("%z"), "Invalid layer name")
       elseif key == "opacity" then
-        assert(layer.opacity ~= nil and type(value) == "number" and math.tointeger(value) and
+        assert(layer.opacity ~= nil and isInteger(value) and
                value >= 0 and value <= 255 and not layer.isBackground,
                "Expected opacity 0..255 on a non-background layer")
       elseif key == "isVisible" then
@@ -136,18 +143,79 @@ local function apply(plan)
   end)
 end
 
-return function()
+return function(directory)
   local pending
-  local function dispatch(input)
+  local files = {}
+
+  local function removeFile(key)
+    local path = files[key]
+    if path and app.fs.isFile(path) then assert(os.remove(path)) end
+    files[key] = nil
+  end
+
+  local function close()
+    pending = nil
+    removeFile("image")
+    removeFile("preview_image")
+  end
+
+  local function render(request, plan, panelOnly)
+    local sprite = assert(app.sprite, "Open a sprite first")
+    local limit = request.max_size
+    local view = renderFrame(sprite, plan, request.frame)
+    local image = view.preview or view.live
+    if limit and math.max(image.width, image.height) > limit then
+      local scale = limit / math.max(image.width, image.height)
+      image = image:clone()
+      image:resize(math.max(1, math.floor(image.width * scale + 0.5)),
+                   math.max(1, math.floor(image.height * scale + 0.5)))
+    end
+    local result = {
+      ok=true, width=image.width, height=image.height,
+      frame=view.frame, frame_count=view.frame_count, pixels_changed=view.pixels_changed
+    }
+    if plan then result.preview_id = plan.id end
+    if directory and not panelOnly then
+      local key = plan and "preview_image" or "image"
+      local path = app.fs.joinPath(directory, tostring(Uuid()) .. ".png")
+      removeFile(key)
+      files[key] = path
+      assert(image:saveAs(path), "Could not save the rendered PNG")
+      result[key] = path
+    end
+    return result, view
+  end
+
+  local function dispatch(input, panelOnly)
     assert(#input <= 65536, "Request exceeds 64 KiB")
     local request = json.decode(input)
-    if request.op == "run" then
-      pending = nil
-      pending = preview(request)
-      return { ok=true, preview_id=pending.id, summary=pending.summary, changes=pending.changes }
+    if request.op == "run" then pending = nil end
+    if request.op == "render" or (request.op == "run" and request.render) then
+      local sprite = assert(app.sprite, "Open a sprite first")
+      local frame, limit = request.frame, request.max_size
+      assert(frame == nil or (isInteger(frame) and frame >= 1 and frame <= #sprite.frames),
+             "Frame number is out of range")
+      assert(limit == nil or (isInteger(limit) and limit >= 1), "Expected a positive integer max_size")
     end
-    assert(request.op == "apply" or request.op == "discard", "Unknown operation")
+    if request.op == "run" then
+      assert(request.render == nil or type(request.render) == "boolean", "Expected boolean render")
+      local plan = preview(request)
+      local result, view = { ok=true, preview_id=plan.id }
+      if request.render then result, view = render(request, plan, panelOnly) end
+      pending = plan
+      result.summary, result.changes = plan.summary, plan.changes
+      return result, view
+    end
+    if request.op == "render" and request.preview_id == nil then
+      return render(request, nil, panelOnly)
+    end
+    assert(request.op == "render" or request.op == "apply" or request.op == "discard",
+           "Unknown operation")
     assert(pending and pending.id == request.preview_id, "Unknown or expired preview")
+    if request.op == "render" then
+      validate(pending)
+      return render(request, pending, panelOnly)
+    end
     local plan = pending
     pending = nil
     if request.op == "discard" then return { ok=true, discarded=true } end
@@ -155,14 +223,15 @@ return function()
     return { ok=true, applied=plan.changes }
   end
 
-  return function(input)
-    local ok, result = pcall(dispatch, input)
+  local function handle(input, panelOnly)
+    local ok, result, view = pcall(dispatch, input, panelOnly)
     if not ok then
       local message = tostring(result):gsub("^.-session%.lua:%d+: ", "")
       if not utf8.len(message) then message = "Invalid UTF-8 in error" end
       local cut = utf8.offset(message, 241)
       result = { ok=false, error=cut and message:sub(1, cut - 1) or message }
     end
-    return result, pending and pending.id
+    return result, pending and pending.id, view
   end
+  return handle, close
 end

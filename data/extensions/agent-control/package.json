@@ -1,0 +1,11 @@
+{
+  "name": "agent-control",
+  "displayName": "Agent Control",
+  "description": "Run trusted local Lua programs and preview edits to the active sprite.",
+  "version": "0.1.0",
+  "publisher": "mhamonic",
+  "categories": ["Scripts"],
+  "contributes": {
+    "scripts": [{ "path": "./plugin.lua" }]
+  }
+}

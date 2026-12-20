@@ -20,6 +20,7 @@
 * [Tiled mode](https://youtu.be/G_JeWBaxQIg) useful to draw patterns and textures.
 * [Transform multiple frames/layers](https://twitter.com/aseprite/status/1170007034651172866) at the same time.
 * [Lua scripting capabilities](https://www.aseprite.org/docs/scripting/).
+* [Agent Control](docs/agent-control.md) for running trusted Lua locally, previewing edits and applying them in one Undo step.
 * [CLI - Command Line Interface](https://www.aseprite.org/docs/cli/) to automatize tasks.
 * [Quick Reference / Cheat Sheet](https://www.aseprite.org/quickref/) keyboard shortcuts ([customizable keys](https://imgur.com/rvAUxyF) and [mouse wheel](https://imgur.com/oNqFqVb)).
 * [Reopen closed files](https://twitter.com/aseprite/status/1202641475256881153) and [recover data](https://www.aseprite.org/docs/data-recovery/) in case of crash.

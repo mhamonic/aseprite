@@ -213,6 +213,22 @@ panel.buttons.discard.onclick()
 panel.buttons.Palette.onclick()
 assert(panel.labels["Live palette"] and not panel.labels["Preview palette"])
 
+-- Use the same preview to inspect a proposed selection and the artwork.
+request("stage.selection(Selection(1,1,2,2))")
+panel.data.frame = 1
+panel.buttons.Mask.onclick()
+assert(panel.labels["Live mask"] and panel.labels["Preview mask"])
+assert(panel.data.details:find("4 selected") and #fs.listFiles(folder)==0)
+panel.buttons.next.onclick()
+assert(panel.labels["Preview mask"] and panel.data.frame==2)
+panel.buttons.Review.onclick()
+assert(panel.labels.Preview and panel.data.details:find("0 pixels changed"))
+panel.buttons.apply.onclick()
+panel.buttons.Mask.onclick()
+assert(panel.labels["Live mask"] and panel.data.details:find("4 selected"))
+assert(sprite.selection.bounds==Rectangle(1,1,2,2) and #fs.listFiles(folder)==0)
+app.undo()
+
 -- Automatic playback in the same run doesn't export frames. Zero
 -- repeats loops until another request replaces the pending preview.
 request("stage.newTag('Back',1,2,{aniDir=AniDir.REVERSE})", "tag", 1)

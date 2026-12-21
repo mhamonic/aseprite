@@ -5,6 +5,7 @@ local renderer = require "render"
 local feedback = require "feedback"
 local draw = require "drawing"
 local colors = require "colors"
+local masks = require "masks"
 local structure = require "structure"
 
 -- Aseprite builds can round fractional values in math.tointeger().
@@ -18,15 +19,16 @@ local function renderOptions(request)
   assert(frame == nil or (isInteger(frame) and frame >= 1), "Frame number is out of range")
   assert(limit == nil or (isInteger(limit) and limit >= 1), "Expected a positive integer max_size")
   assert(mode == nil or mode == "image" or mode == "stats" or mode == "compare" or
-         mode == "diff" or mode == "palette", "Unknown render view")
+         mode == "diff" or mode == "palette" or mode == "mask", "Unknown render view")
   local pending = request.op == "run" or request.preview_id ~= nil
-  if mode == "compare" or (mode == "palette" and pending) then
+  local sideBySide = mode == "palette" or mode == "mask"
+  if mode == "compare" or (sideBySide and pending) then
     assert(not limit or limit >= 3, "Comparison requires max_size of at least 3")
   end
   local region, padding = request.region, request.padding
-  assert(mode ~= "palette" or region == nil, "Palette view has no canvas region")
+  assert(not sideBySide or region == nil, "Palette and mask views require the whole frame")
   local auto = region == "changes"
-  if auto or (mode and mode ~= "image" and mode ~= "palette") then
+  if auto or (mode and mode ~= "image" and not sideBySide) then
     assert(pending, "A preview is required for comparison")
   end
   assert(padding == nil or (auto and isInteger(padding) and padding >= 0),
@@ -65,12 +67,7 @@ local function validate(plan)
   assert(app.sprite == plan.sprite, "Active sprite changed")
   colors.validate(plan)
   structure.validate(plan)
-  if plan.selection then
-    local selection = plan.sprite.selection
-    -- Native selection equality checks the mask pixels but not its origin.
-    assert(plan.canvas == plan.sprite.bounds and plan.selection.bounds == selection.bounds and
-           plan.selection == selection, "Canvas or selection changed")
-  end
+  masks.validate(plan)
   for _, edit in ipairs(plan.fields) do
     checkLayer(plan.sprite, edit.layer)
     assert(edit.layer[edit.key] == edit.before and
@@ -110,7 +107,14 @@ local function preview(request)
   assert(args == nil or (type(args) == "userdata" and tostring(args):sub(1, 1) == "{"),
          "Expected an args object")
 
-  local plan = { sprite=sprite, fields={}, images={}, changes=0 }
+  local plan = { sprite=sprite, fields={}, images={}, changes=0, originals={} }
+  -- A single cel may supply several masks and then receive an image edit.
+  -- Keep just one pixel snapshot per native image, including linked cels.
+  function plan.snapshot(image)
+    local id = image.id
+    if not plan.originals[id] then plan.originals[id] = image.bytes end
+    return plan.originals[id]
+  end
   local stage = {}
   local staged = {}
   local running = true
@@ -154,7 +158,7 @@ local function preview(request)
     local moved = position ~= cel.position
     plan.images[image.id] = {
       cel=cel, layer=cel.layer, frame=cel.frameNumber, position=cel.position,
-      spec=image.spec, before=image.bytes, allLinks=allLinks,
+      spec=image.spec, before=plan.snapshot(image), allLinks=allLinks,
       write=function(target)
         target.image = frozen
         if moved then target.position = position end
@@ -181,14 +185,8 @@ local function preview(request)
     storeCopy(cel, replacement, cel.position)
   end
 
-  local function selection()
-    if not plan.selection then
-      plan.canvas = sprite.bounds
-      plan.selection = Selection()
-      plan.selection:select(sprite.selection)
-    end
-    return plan.selection
-  end
+  local function active() return running end
+  local selection = masks.install(stage, plan, active, regular)
 
   local function paintCel(cel, paint)
     assert(type(paint) == "function", "Expected a drawing callback")
@@ -202,7 +200,6 @@ local function preview(request)
     storeCopy(cel, replacement, position)
   end
 
-  local function active() return running end
   colors.install(stage, plan, active, selection, regular, checkCel, storeImage)
   structure.install(stage, plan, paintCel, checkLayer, checkRaster, active)
 
@@ -235,6 +232,7 @@ local function apply(plan)
     end
     if plan.steps then structure.replay(plan, plan.sprite) end
     colors.checkIndices(plan, plan.sprite)
+    masks.apply(plan)
   end)
 end
 
@@ -257,6 +255,9 @@ return function(directory)
   local function render(request, options, plan, panelOnly)
     local sprite = assert(app.sprite, "Open a sprite first")
     local view = renderer.frame(sprite, plan, request.frame, options)
+    if options.mode == "mask" or (options.mode == "stats" and plan.newSelection) then
+      masks.review(view,sprite,plan)
+    end
     local image = feedback.prepare(view, options)
     local result = {
       ok=true, width=image and image.width, height=image and image.height,
@@ -271,6 +272,12 @@ return function(directory)
     if view.palette_size then
       result.palette_size, result.palette_columns = view.palette_size, view.palette_columns
       result.live_palette_size, result.swatches_changed = view.live_palette_size, view.swatches_changed
+    end
+    if view.selected_pixels then
+      result.selected_pixels = view.selected_pixels
+      result.live_selected_pixels = view.live_selected_pixels
+      result.selection_pixels_changed = view.selection_pixels_changed
+      result.selection_bounds = view.selection_bounds
     end
     if plan then result.preview_id = plan.id end
     if image and directory and not panelOnly then

@@ -177,6 +177,31 @@ local function pixels(cel, image, selection, visit)
   end
 end
 
+-- Content masks and histograms use the same definition of a visible
+-- stored pixel. Explicit matches include transparent pixels.
+function colors.pixelTest(plan, cel, exact)
+  local mode = plan.sprite.colorMode
+  if mode == ColorMode.INDEXED then snapshot(plan) end
+  if exact ~= nil then
+    assert(integer(exact,(1 << (cel.image.bytesPerPixel*8))-1), "Invalid pixel for this color mode")
+    return function(value) return value == exact end
+  end
+  if mode ~= ColorMode.INDEXED then
+    local alpha = mode == ColorMode.RGB and pc.rgbaA or pc.grayaA
+    return function(value) return alpha(value) ~= 0 end
+  end
+  local entry = paletteFor(plan,cel.frameNumber)
+  local palette = entry.before
+  entry.visible = entry.visible or {}
+  local cache = entry.visible
+  return function(value)
+    if cache[value] == nil then
+      cache[value] = value ~= plan.mask and value < #palette and palette:getColor(value).alpha > 0
+    end
+    return cache[value]
+  end
+end
+
 function colors.install(stage, plan, running, selection, regular, checkCel, storeImage)
   local sprite = plan.sprite
   function stage.palette(target, patch)
@@ -230,25 +255,11 @@ function colors.install(stage, plan, running, selection, regular, checkCel, stor
 
   function stage.histogram(target)
     local counts, best, high, total = {}, nil, 0, 0
-    local mode, mask = sprite.colorMode, sprite.transparentColor
-    local alpha = mode == ColorMode.RGB and pc.rgbaA or pc.grayaA
-    local visible = {}
     visit(target, function(cel)
-      local indexed = mode == ColorMode.INDEXED
-      local palette, cache
-      if indexed then
-        palette = paletteFor(plan,cel.frameNumber).before
-        visible[palette] = visible[palette] or {}
-        cache = visible[palette]
-      end
+      local visible = colors.pixelTest(plan,cel)
       pixels(cel, cel.image, selection(), function(pixel)
         local value = pixel()
-        if indexed then
-          if cache[value] == nil then
-            cache[value] = value ~= mask and value < #palette and palette:getColor(value).alpha > 0
-          end
-          if not cache[value] then return end
-        elseif alpha(value) == 0 then return end
+        if not visible(value) then return end
         local n = (counts[value] or 0)+1
         counts[value], total = n, total+1
         if n > high or (n == high and value < best) then best, high = value, n end

@@ -119,8 +119,53 @@ local function highlight(view, limit)
   return image
 end
 
+-- Dim unselected artwork and show a bright edge even on a blank sprite.
+-- Project the mask before outlining so single pixels survive a thumbnail.
+local function overlay(source, mask, width, limit)
+  local context = fit(source,width,limit)
+  local w, h = context.width, context.height
+  local result = Image(w,h,ColorMode.RGB)
+  local rgb = app.pixelColor.rgba
+  result:clear(rgb(15,20,32))
+  result:drawImage(context,Point(0,0),78)
+  if mask.isEmpty then return result end
+  local selected = Image(w,h,ColorMode.INDEXED)
+  selected:clear(0)
+  local b, sw, sh = mask.bounds, source.width, source.height
+  for y=b.y,b.y+b.height-1 do
+    local row = (2*y+1)*h//(2*sh)
+    for x=b.x,b.x+b.width-1 do
+      if mask:contains(x,y) then selected:drawPixel((2*x+1)*w//(2*sw),row,1) end
+    end
+  end
+  local bright = Image(w,h,ColorMode.RGB)
+  bright:clear(rgb(22,144,135))
+  bright:drawImage(context,Point(0,0),200)
+  local edge = rgb(77,255,219)
+  for pixel in selected:pixels() do
+    if pixel() == 1 then
+      local x, y = pixel.x, pixel.y
+      local border = x==0 or y==0 or x==w-1 or y==h-1 or
+                     selected:getPixel(x-1,y)==0 or selected:getPixel(x+1,y)==0 or
+                     selected:getPixel(x,y-1)==0 or selected:getPixel(x,y+1)==0
+      result:drawPixel(x,y,border and edge or bright:getPixel(x,y))
+    end
+  end
+  return result
+end
+
 function feedback.prepare(view, options)
-  if options.mode == "palette" then
+  if options.mode == "mask" then
+    local limit = options.limit
+    local width = view.preview and limit and (limit-1)//2 or limit
+    view.showMask = true
+    view.live = overlay(view.live,view.liveMask,width,limit)
+    if view.preview then
+      view.preview = overlay(view.preview,view.previewMask,width,limit)
+      return compare(view)
+    end
+    return view.live
+  elseif options.mode == "palette" then
     if view.preview then return compare(view, options.limit) end
     return fit(view.live, options.limit)
   end

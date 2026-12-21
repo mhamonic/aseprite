@@ -63,8 +63,8 @@ function structure.validate(plan)
     local image = cel.image
     check(cel, cel.layer.id, cel.frameNumber, cel.position, cel.opacity, cel.zIndex,
           cel.data, cel.color.rgbaPixel, image.id, image.spec)
-    -- Target images already have their own byte snapshot in the session.
-    if not plan.images[image.id] and not seen[image.id] then
+    -- Edits and mask sources already have byte snapshots in the session.
+    if not plan.originals[image.id] and not seen[image.id] then
       check(image.bytes)
       seen[image.id] = true
     end

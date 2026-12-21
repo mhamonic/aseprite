@@ -3,8 +3,9 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can review frames, [compare palettes](#analyze-and-edit-colors)
-and play staged animations in Aseprite.
+ID. You can [inspect selections](#select-and-mask-pixels),
+[compare palettes](#analyze-and-edit-colors) and play staged animations
+in Aseprite.
 For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
 
 **Only run trusted code.** Anyone who can write to the session directory
@@ -189,6 +190,7 @@ python3 misc/agent-control.py '{"op":"render","region":{"x":16,"y":8,"width":32,
 | `"compare"` | Two equal panels separated by one gray pixel. `max_size` limits the combined PNG and must be at least 3. |
 | `"diff"` | Green for added pixels, pink for removed pixels, amber for modified pixels. White indicates multiple change types mapped to one output pixel. |
 | `"palette"` | A grid of the frame's swatches. With a preview ID, compare live and staged palettes side by side. |
+| `"mask"` | The selection outlined in mint over the frame. A pending ID shows the live and proposed masks side by side. |
 
 `"stats"`, `"compare"`, `"diff"` and `"region":"changes"` require a preview. Added and
 removed pixels cross the boundary between transparent and visible.
@@ -231,6 +233,8 @@ of program text.
   changed cel counts once.
 * For color analysis, swatch edits and pixel replacement, see the
   [color helpers](#analyze-and-edit-colors). Use one image edit per cel.
+* [Selection helpers](#select-and-mask-pixels) can limit drawings and
+  color edits to a temporary mask or stage a new document selection.
 
 Staging requires editable layers and ancestors. Programs can read other
 data, such as a layer's custom properties. If inputs outside the staged edits
@@ -253,6 +257,81 @@ end
 stage.image(cel, copy)
 return changed .. " matching pixels"
 ```
+
+## Select and mask pixels
+
+With extension 0.9.0 or later, build a native `Selection` inside Aseprite.
+For example, select all nontransparent pixels on the active raster cel.
+The agent gets a count and a preview ID without sending any coordinates.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"return stage.selection(stage.mask(app.cel)) .. \" selected\""}'
+python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","view":"mask","max_size":256}'
+```
+
+**Mask** in the panel shows the current selection, or a side-by-side
+comparison when an edit is pending. **Review** shows the artwork without
+the overlay. The selection applies across frames. Use the arrows to see
+it over different artwork.
+
+| Call | Effect |
+| --- | --- |
+| `stage.mask()` | Copy the current selection, including any staged or temporary mask. |
+| `stage.mask(cel)` | Select on-canvas content using the histogram's transparency rules. |
+| `stage.mask(cel, pixel)` | Select exact native pixel values, including alpha or a transparent index. |
+| `stage.expand(mask, radius)` | Grow a copy using Aseprite's square brush shape. |
+| `stage.contract(mask, radius)` | Shrink a copy with the same shape. Outside the canvas counts as unselected. |
+| `stage.invert(mask)` | Select the rest of the canvas. |
+| `stage.selection(mask)` | Stage a frozen copy for Apply and return its selected pixel count. |
+| `stage.deselect()` | Clear the selection. Subsequent edits can use the whole canvas. |
+| `stage.withMask(mask, fn)` | Use a temporary selection during `fn()`, restore the previous one and return the callback results. |
+
+Cel masks read the original regular raster cel, including hidden or
+locked layers. They ignore the existing selection. To restrict the result,
+call `mask:intersect(stage.mask())` when a selection exists. You can also
+start with `Selection(x,y,width,height)`, combine shapes using `:add()`
+and `:subtract()`, or move them with `mask.origin = Point(x,y)`.
+Coordinates are zero-based. Radii are nonnegative integers in pixels.
+
+**Empty masks stop the edit.** Staging and temporary masks clip to the
+canvas and reject an empty result. Check `mask.isEmpty` if a search can
+miss. Only `stage.deselect()` explicitly removes the selection. Stage one
+selection change per run, outside temporary callbacks. A changed selection
+counts as one edit and shares Undo with the artwork. Review and Apply
+check the canvas, original selection position and pixels, and any cel
+used to build a mask.
+
+The mask affects subsequent `stage.draw`, `stage.newCel` drawing callbacks,
+`stage.histogram`, `stage.replace` and `stage.remap` calls. Whole-image
+replacements and palette changes keep their full scope. Native reads of
+`sprite.selection` still see the live selection until Apply.
+
+For example, use a temporary rectangle to recolor just one part of a cel
+and leave the artist's selection in place. Pass native pixels in `args`.
+
+```lua
+local n = stage.withMask(Selection(0,0,8,8), function()
+  return stage.replace(app.cel, args.from, args.to)
+end)
+return n .. " replacements"
+```
+
+For a complete example, apply the [mint potion](examples/mint-potion.lua)
+on a blank 32×32 RGB sprite. Then preview a
+[sticker border](examples/sticker-border.lua). The program expands the
+artwork mask, subtracts the original and paints the remaining 146 pixels.
+
+```sh
+python3 -c 'import json,sys; print(json.dumps(dict(op="run",render=True,view="mask",program=sys.stdin.read())))' < docs/examples/sticker-border.lua | python3 misc/agent-control.py
+```
+
+`"view":"mask"` reports `selected_pixels` and, for a nonempty mask,
+`selection_bounds`. Comparisons also report `live_selected_pixels` and
+`selection_pixels_changed`, the number of pixels that entered or left
+the selection. Omit `region` and `padding` for mask views. A comparison
+needs `max_size` of at least 3 if supplied. To skip the PNG, use
+`"view":"stats"` with a staged selection. The reply includes these
+whole-canvas selection counts alongside the artwork statistics.
 
 ## Analyze and edit colors
 
@@ -355,7 +434,8 @@ return "Added a moving dot in frames " .. (#sprite.frames+1) .. " to " .. (#spri
 
 Native reads still see the original sprite. Palette edits run first,
 followed by layer property changes and existing image edits. The structural
-calls below then run in program order. Each uses the frame numbers and
+calls below then run in program order, followed by the final selection
+change. Each structural call uses the frame numbers and
 layer positions left by the previous call. Indices start at 1. Each
 structural call counts once, excluding moves that change nothing.
 

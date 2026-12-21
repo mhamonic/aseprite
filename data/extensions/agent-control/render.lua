@@ -51,15 +51,31 @@ local function duration(sprite, frame)
   if frame <= #sprite.frames then return math.floor(sprite.frames[frame].duration * 1000 + 0.5) end
 end
 
-local function proposed(sprite, plan, frame, inspect)
-  local layer, activeFrame, range = app.layer, app.frame, app.range
-  local copy = Sprite(sprite)
-  local function target(source)
-    if source == sprite then return copy end
-    return target(source.parent).layers[source.stackIndex]
-  end
+render.composite = composite
+render.duration = duration
 
-  local ok, image = pcall(function()
+-- Both preview copies and export documents activate a new tab. Always
+-- restore the editor, including when a setter or an encoder fails.
+function render.temporary(create, inspect)
+  local sprite, layer, activeFrame, range = app.sprite, app.layer, app.frame, app.range
+  local copy = create()
+  local ok, result = pcall(inspect, copy)
+  copy:close()
+  if app.sprite ~= sprite then app.sprite = sprite end
+  if app.layer ~= layer then app.layer = layer end
+  if app.frame ~= activeFrame then app.frame = activeFrame end
+  restoreRange(range)
+  if not ok then error(result, 0) end
+  return result
+end
+
+local function proposed(sprite, plan, frame, inspect)
+  return render.temporary(function() return Sprite(sprite) end, function(copy)
+    local function target(source)
+      if source == sprite then return copy end
+      return target(source.parent).layers[source.stackIndex]
+    end
+
     colors.apply(plan, copy)
     for _, edit in ipairs(plan.fields) do
       if edit.key ~= "name" then target(edit.layer)[edit.key] = edit.after end
@@ -73,15 +89,11 @@ local function proposed(sprite, plan, frame, inspect)
     colors.checkIndices(plan, copy)
     if inspect then return inspect(copy) end
   end)
-  -- Sprite(sprite) activates a temporary document. Close it even when
-  -- a setter or the renderer fails, before making any file-access requests.
-  copy:close()
-  if app.sprite ~= sprite then app.sprite = sprite end
-  if app.layer ~= layer then app.layer = layer end
-  if app.frame ~= activeFrame then app.frame = activeFrame end
-  restoreRange(range)
-  if not ok then error(image, 0) end
-  return image
+end
+
+function render.inspect(sprite, plan, inspect)
+  if not plan then return inspect(sprite) end
+  return proposed(sprite, plan, nil, inspect)
 end
 
 function render.check(plan)
@@ -140,8 +152,9 @@ local function capture(sprite, title, selected)
 end
 
 function render.playback(sprite, plan, selected)
-  if not plan then return capture(sprite, "Live", selected) end
-  return proposed(sprite, plan, nil, function(copy) return capture(copy, "Preview", selected) end)
+  return render.inspect(sprite, plan, function(target)
+    return capture(target, plan and "Preview" or "Live", selected)
+  end)
 end
 
 return render

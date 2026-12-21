@@ -129,6 +129,10 @@ local function openPanel(directory, marker)
     local text
     if not result.ok then
       text = result.error
+    elseif result.sheet or result.gif then
+      text = "Exported " .. result.frames .. (result.frames == 1 and " frame" or " frames") ..
+             " to " .. app.fs.fileName(result.directory)
+      images = view
     elseif result.preview_id then
       text = summary
     elseif images then

@@ -2,6 +2,7 @@
 -- Apply never runs the agent's program a second time.
 
 local renderer = require "render"
+local export = require "export"
 local feedback = require "feedback"
 local draw = require "drawing"
 local colors = require "colors"
@@ -340,16 +341,20 @@ return function(directory)
       result.summary, result.changes = plan.summary, plan.changes
       return result, view
     end
-    if request.op == "render" and request.preview_id == nil then
-      return render(request, options, nil, panelOnly)
+    if request.op == "render" or request.op == "export" then
+      local plan
+      if request.preview_id ~= nil then
+        assert(pending and pending.id == request.preview_id, "Unknown or expired preview")
+        validate(pending)
+        plan = pending
+      end
+      if request.op == "export" then
+        return export(request, directory, assert(app.sprite, "Open a sprite first"), plan)
+      end
+      return render(request, options, plan, panelOnly)
     end
-    assert(request.op == "render" or request.op == "apply" or request.op == "discard",
-           "Unknown operation")
+    assert(request.op == "apply" or request.op == "discard", "Unknown operation")
     assert(pending and pending.id == request.preview_id, "Unknown or expired preview")
-    if request.op == "render" then
-      validate(pending)
-      return render(request, options, pending, panelOnly)
-    end
     local plan = pending
     pending = nil
     if request.op == "discard" then return { ok=true, discarded=true } end

@@ -4,8 +4,8 @@ Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
 ID. You can [inspect selections](#select-and-mask-pixels),
-[compare palettes](#analyze-and-edit-colors) and play staged animations
-in Aseprite.
+[compare palettes](#analyze-and-edit-colors), play staged animations
+and [export sprite sheets and GIFs](#export-sprite-sheets-and-gifs).
 For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
 
 **Only run trusted code.** Anyone who can write to the session directory
@@ -644,6 +644,68 @@ frame images and reducing their resolution for long clips. Preparing a
 large animation can briefly block the editor. Display timing depends on
 the UI timer. The active frame stays put and Apply checks for edits again.
 
+## Export sprite sheets and GIFs
+
+With extension 0.12.0 or later, one `export` request can write a PNG
+sheet, Aseprite JSON metadata and a looping GIF. The agent receives the
+output folder, filenames and counts. All the pixels and per-frame
+metadata stay on disk.
+
+Export the live sprite, or replace `<id>` with the preview ID from the
+[potion flight example](#tween-a-cel) to export the proposed animation.
+
+```sh
+# Live artwork, with one PNG and one JSON file.
+python3 misc/agent-control.py '{"op":"export","name":"Walk"}'
+
+# Pending animation, with a five-column sheet, JSON and GIF.
+python3 misc/agent-control.py '{"op":"export","name":"Flight","preview_id":"<id>","tag":"Flight","format":"both","columns":5,"padding":1,"scale":2}'
+```
+
+**Export writes files immediately.** With a preview ID, the extension
+checks the pending targets and renders the frozen edits on a copy. You
+can still Apply or Discard after export. Omitting the ID always exports
+the active live sprite. Export leaves the document and its Undo history
+alone. Discard, Undo and closing the panel leave exported files in place.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Required filename stem, such as `Walk`. Aseprite creates a fresh folder of the same name and rejects an existing destination. |
+| `directory` | Existing absolute parent directory. Defaults to the session folder, which may be temporary. Use a project folder to keep the files. |
+| `format` | `"sheet"` (default) writes PNG and JSON, `"gif"` writes a GIF, and `"both"` writes all three. |
+| `tag` | Select a unique tag by exact name. For GIF playback this also sets the direction. |
+| `from`, `to` | Inclusive one-based range. Omitted endpoints default to the start and end of the timeline. Use a range or a tag, never both. |
+| `scale` | Positive integer zoom with nearest-neighbor sampling. Defaults to 1. |
+| `columns` | Sheet columns, from 1 to the number of source frames. Defaults to the square root of that count rounded up. |
+| `padding` | Transparent gap between sheet cells in output pixels, from 0 (default) to 100. |
+
+For example, exporting the applied Flight tag to `/art` with the same
+settings returns a reply like this.
+
+```json
+{"ok":true,"directory":"/art/Flight","sheet":"Flight.png","data":"Flight.json","gif":"Flight.gif","frames":17,"gif_frames":32,"width":964,"height":515}
+```
+
+Join each filename to the returned `directory`. A staged export also
+echoes `preview_id`. The sheet uses the visible composite in timeline
+order, left to right and then down. Blank frames and duplicate exposures
+each get their own cell. The JSON `frames` array gives pixel rectangles
+and durations in milliseconds. `meta.frameTags` includes fully contained
+tags with zero-based endpoints relative to the exported range.
+
+A GIF loops one cycle. A named tag can reverse or ping-pong, with each
+turning frame shown once. The sheet metadata retains tag repeat counts.
+A full timeline or numeric range plays forward. GIF supports up to 256
+colors per frame and binary transparency. The exporter rounds GIF delays
+down to 10 ms increments with a 20 ms minimum. It temporarily sets the GIF
+encoder to loop without an options dialog and restores those settings
+afterward. Aseprite may still ask for file access.
+
+To bound memory use, each scaled frame can be at most 65,535 pixels on
+either axis. The sheet including padding, or the combined source frames
+for GIF alone, can contain up to 33,554,432 pixels. Reduce the scale or
+export a shorter range for larger animations.
+
 ## Draw on a cel
 
 In an RGB sprite with an active raster cel, this request previews a
@@ -789,6 +851,8 @@ run `cd tests && bash run-tests.sh agent_control`. The test exercises
 the live Lua API, preview validation, the file exchange, frame rendering,
 PNG cleanup and Undo/Redo. It compares the proposed frame with the
 rendered result after Apply. The animation test compares the bounce
-example with the applied composite and timing. The startup test drives
+example with the applied composite and timing. Export tests reopen PNGs
+and GIFs, check metadata, and exercise stale previews, destination
+collisions and cancelled writes. The startup test drives
 the panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

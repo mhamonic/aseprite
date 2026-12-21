@@ -93,9 +93,9 @@ assert(os.remove(ready))
 -- live document. It can also show the live side of a deleted frame.
 local sprite = Sprite(4,4)
 local poll = timer
-local function request(program, play, frame)
+local function exchange(input)
   local file = assert(io.open(queued, "wb"))
-  file:write(json.encode{op="run", program=program, play=play, frame=frame})
+  file:write(json.encode(input))
   file:close()
   poll.ontick()
   local response = queued:gsub("%.request$", ".response")
@@ -105,13 +105,23 @@ local function request(program, play, frame)
   assert(result.ok and result.preview_id and not result.preview_image)
   assert(os.remove(response))
   assert(panel.buttons.apply.enabled)
+  return result
 end
-request("stage.newFrame()")
+local function request(program, play, frame)
+  return exchange{op="run", program=program, play=play, frame=frame}
+end
+local staged = request("stage.newFrame()")
 panel.buttons.Review.onclick()
 assert(panel.buttons.next.enabled and panel.data.frame == 1)
 panel.buttons.next.onclick()
 assert(panel.labels["Live (no frame)"] and panel.labels.Preview and #sprite.frames == 1)
 assert(not panel.buttons.next.enabled and panel.buttons.prev.enabled)
+local output = exchange{op="export", name="Test", preview_id=staged.preview_id}
+assert(output.frames==2 and panel.data.status=="Exported 2 frames to Test")
+assert(panel.labels.Preview and panel.data.frame==2 and panel.buttons.discard.enabled)
+assert(os.remove(fs.joinPath(output.directory,output.sheet)))
+assert(os.remove(fs.joinPath(output.directory,output.data)))
+assert(fs.removeDirectory(output.directory))
 panel.buttons.apply.onclick()
 assert(#sprite.frames == 2)
 request("stage.deleteFrame(2)")

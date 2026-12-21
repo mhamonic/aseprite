@@ -12,6 +12,7 @@ function structure.validate(plan)
   local sprite = plan.sprite
   local indexedPalette = plan.paletteEdits and sprite.colorMode == ColorMode.INDEXED
   if not plan.steps and not indexedPalette and not plan.bulkRemap then return end
+  local merging = plan.cleanup and plan.cleanup.duplicates
   local previous = plan.before
   local state, seen, i = {}, {}, 0
   local function check(...)
@@ -40,6 +41,7 @@ function structure.validate(plan)
     end
   end
   check(sprite.spec, sprite.undoHistory.undoSteps, #sprite.frames, #sprite.tags)
+  if merging then check(#sprite.slices) end
   -- Native empty frames fill a background layer with the current color.
   if plan.addsFrame and sprite.backgroundLayer then check(app.bgColor) end
   layers(sprite)
@@ -71,6 +73,7 @@ function structure.validate(plan)
     local image = cel.image
     check(cel, cel.layer.id, cel.frameNumber, cel.position, cel.opacity, cel.zIndex,
           cel.data, cel.color.rgbaPixel, image.id, image.spec)
+    if merging then check(#cel.properties) end
     -- Edits and mask sources already have byte snapshots in the session.
     if not plan.originals[image.id] and not seen[image.id] then
       check(image.bytes)
@@ -192,6 +195,7 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running,
   local source, handles = plan.sprite, {}
   local function queue(step)
     assert(running(), "Preview finished")
+    assert(not plan.cleanup, "Stage cleanup last")
     if not plan.steps then
       plan.steps = {}
       plan.frames = #source.frames
@@ -415,6 +419,7 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running,
       end
     end)
   end
+  return queue
 end
 
 return structure

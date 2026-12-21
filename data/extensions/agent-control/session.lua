@@ -4,6 +4,7 @@
 local renderer = require "render"
 local export = require "export"
 local inspection = require "inspection"
+local cleanup = require "cleanup"
 local feedback = require "feedback"
 local draw = require "drawing"
 local colors = require "colors"
@@ -213,7 +214,8 @@ local function preview(request)
   end
 
   colors.install(stage, plan, active, selection, regular, checkCel, storeImage)
-  structure.install(stage, plan, paintCel, checkLayer, checkRaster, active, selection)
+  local queue = structure.install(stage, plan, paintCel, checkLayer, checkRaster, active, selection)
+  cleanup.install(stage, plan, queue, selection)
 
   -- Trusted code has the native API. The environment separates request
   -- variables only. Direct native writes can bypass staging and Undo.
@@ -315,7 +317,7 @@ return function(directory)
       assert(request.render == nil or type(request.render) == "boolean", "Expected boolean render")
       assert(request.play == nil or request.play == "all" or request.play == "tag",
              "Expected play to be all or tag")
-      local inspect = request.inspect and inspection(request.inspect, true)
+      local inspect = request.inspect and inspection.prepare(request.inspect, true)
       local plan = preview(request)
       local result, view = { ok=true, preview_id=plan.id }
       local report
@@ -336,13 +338,14 @@ return function(directory)
         -- and invalid combinations of edits before issuing a preview ID.
         renderer.check(plan)
       end
-      result.report = report
+      result.report, result.cleanup = report, plan.cleanup
       -- The clip stays with the panel. Only result crosses the mailbox.
       if clip then
         view = view or {}
         view.playback = clip
       end
       pending = plan
+      if plan.cleanup and plan.summary == "" then plan.summary = cleanup.summary(plan.cleanup) end
       result.summary, result.changes = plan.summary, plan.changes
       return result, view
     end
@@ -355,7 +358,7 @@ return function(directory)
       end
       local sprite = assert(app.sprite, "Open a sprite first")
       if request.op == "inspect" then
-        local report = renderer.inspect(sprite, plan, inspection(request))
+        local report = renderer.inspect(sprite, plan, inspection.prepare(request))
         return {ok=true, report=report, preview_id=request.preview_id}
       elseif request.op == "export" then
         return export(request, directory, sprite, plan)

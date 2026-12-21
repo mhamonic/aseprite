@@ -46,7 +46,8 @@ end
 function colors.validate(plan)
   -- Even an ordinary indexed stroke can change appearance if a swatch
   -- changes between drawing the preview and applying it.
-  if plan.sprite.colorMode == ColorMode.INDEXED and (next(plan.images) or plan.steps) then
+  if (plan.cleanup and plan.cleanup.unused) or
+     (plan.sprite.colorMode == ColorMode.INDEXED and (next(plan.images) or plan.steps)) then
     snapshot(plan)
   end
   if not plan.palettes then return end

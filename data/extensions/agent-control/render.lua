@@ -103,9 +103,6 @@ end
 function render.frame(sprite, plan, frame, options)
   frame = math.tointeger(frame or app.frame.frameNumber)
   local count = #sprite.frames
-  local proposedCount = plan and plan.frames or count
-  local slots = math.max(count, proposedCount)
-  assert(frame <= slots, "Frame number is out of range")
   local palette = options.mode == "palette"
   local function captureFrame(target)
     if palette then return colors.capture(target,frame) end
@@ -113,10 +110,7 @@ function render.frame(sprite, plan, frame, options)
   end
   local live = captureFrame(sprite)
   local ms = duration(sprite, frame)
-  local view = { live=live, frame=frame, frame_count=slots, duration_ms=ms, region=options.region }
-  if count ~= proposedCount then
-    view.live_frame_count, view.preview_frame_count = count, proposedCount
-  end
+  local view = { live=live, frame=frame, duration_ms=ms, region=options.region }
   if plan then
     view.preview = live
     if affectsFrame(plan, frame) then
@@ -126,6 +120,13 @@ function render.frame(sprite, plan, frame, options)
         return captureFrame(copy)
       end)
     end
+  end
+  -- The first replay can consolidate frames during cleanup.
+  local proposedCount = plan and plan.frames or count
+  view.frame_count = math.max(count, proposedCount)
+  assert(frame <= view.frame_count, "Frame number is out of range")
+  if count ~= proposedCount then
+    view.live_frame_count, view.preview_frame_count = count, proposedCount
   end
   if palette then colors.grids(view,plan ~= nil) end
   return view

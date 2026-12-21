@@ -4,6 +4,7 @@ Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
 ID. You can [check sprite quality](#inspect-sprite-quality),
+[clean up artwork](#clean-up-artwork),
 [inspect selections](#select-and-mask-pixels),
 [compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
 play staged animations and [export sprite sheets and GIFs](#export-sprite-sheets-and-gifs).
@@ -310,6 +311,8 @@ of program text.
   to move, flip, resize, rotate or duplicate pixels in one call.
 * [Tween a cel](#tween-a-cel) to generate intermediate poses and play
   the resulting animation before applying it.
+* [Clean up artwork](#clean-up-artwork) with `stage.cleanup(options)` to
+  remove isolated pixels, combine holds or compact the palette.
 
 Staging requires editable layers and ancestors. Programs can read other
 data, such as a layer's custom properties. If inputs outside the staged edits
@@ -332,6 +335,48 @@ end
 stage.image(cel, copy)
 return changed .. " matching pixels"
 ```
+
+## Clean up artwork
+
+Use `stage.cleanup(args)` once at the end of a program. Choose one or
+more passes. Aseprite runs them in the order below on the proposed
+sprite. Review the preview before applying it, especially if the art
+uses single-pixel highlights or the palette includes colors for later use.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.cleanup(args)","args":{"strays":true,"duplicates":true,"unused":true}}'
+```
+
+The reply includes `cleanup` with the number of pixels, frames and
+swatches to remove under the requested keys. Each removal adds one to
+`changes`. Add `"inspect":{"limit":0}` to get counts for the resulting
+sprite in the same reply. Some findings can remain by design.
+
+| Option | What the pass does |
+| --- | --- |
+| `strays` | Erases visible pixels with no neighbors in any of the eight directions. The current selection or temporary mask limits erasure. A point must have a single editable, unlinked raster source. The optional `skipped_strays` count includes protected or ambiguous points in scope. |
+| `duplicates` | Combines adjacent, nonempty identical frames by adding their durations, up to 65,535 ms per hold. Keeps distinct hidden artwork, cel metadata, tag boundaries and ping-pong endpoints. Skips frames with reference cels or custom cel properties. |
+| `unused` | Removes unused swatches in palette order, keeping at least one. Checks hidden and off-canvas artwork and unplaced tiles. On indexed sprites it remaps stored pixels and the transparent index together, preserving links and tile IDs. RGB and grayscale pixels stay unchanged. |
+
+For pixels and holds, pass a unique `tag` or inclusive `from` and `to`
+frame numbers. The default is the whole timeline. Palette cleanup
+always requires the whole sprite. Combining holds and compacting
+palettes each require a single palette. Combining holds also requires
+a sprite without slices because deleting a frame can move slice keys
+out of sync. All layers and groups must be editable for frame removal
+or indexed palette cleanup.
+
+To try it on the [potion example](#inspect-sprite-quality), start with
+the original single frame at 100 ms. Generate and clean up the five
+poses in one request.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.tween(app.cel,{frames=5,dy=2}) stage.cleanup{duplicates=true}","inspect":{"checks":["duplicates"]},"play":"all"}'
+```
+
+The preview has three frames at 100, 200 and 200 ms. The two merged
+holds preserve the full 500 ms. Apply rechecks the original artwork
+and timeline, then commits the frozen edits in one Undo step.
 
 ## Transform artwork
 
@@ -992,6 +1037,8 @@ and GIFs, check metadata, and exercise stale previews, destination
 collisions and cancelled writes. Tilemap tests cover shared tilesets,
 flips, cropped cels, masks, stale content and the creek example.
 Inspection tests compare staged and applied reports, including keyed
-palettes and nonconsecutive repeats. The startup test drives
+palettes and nonconsecutive repeats. Cleanup tests cover selections,
+linked cels, hold timing, tag boundaries, indexed remapping and Undo.
+The startup test drives
 the panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

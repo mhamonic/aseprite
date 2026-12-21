@@ -1,6 +1,7 @@
 -- Inspect native composites without returning pixels to the client.
 local render = require "render"
 local animation = require "animation"
+local inspection = {}
 local pc = app.pixelColor
 local alpha = pc.rgbaA
 local samples = {
@@ -37,7 +38,7 @@ end
 
 -- Track palette entries, not every distinct color in a truecolor image.
 -- A linked image can refer to different swatches on different frames.
-local function unused(sprite,first,last,record)
+function inspection.unused(sprite,first,last,record)
   local indexed = sprite.colorMode == ColorMode.INDEXED
   local gray = sprite.colorMode == ColorMode.GRAY
   local palettes,entries,byFrame = sprite.palettes,{},{}
@@ -110,6 +111,24 @@ local function isolated(image,x,y,w,h)
   return true
 end
 
+function inspection.scan(image,bounds,stray,hash)
+  local width,height = image.width,image.height
+  local key,prevX,prevY = 0,-2,-2
+  for pixel in image:pixels(bounds) do
+    local value = pixel()
+    if hash then key = key*31+value end
+    if stray and alpha(value)>0 then
+      -- Only the start of a visible horizontal run can be isolated.
+      local x,y = pixel.x,pixel.y
+      if (y ~= prevY or x ~= prevX+1) and isolated(image,x,y,width,height) then
+        stray(x,y)
+      end
+      prevX,prevY = x,y
+    end
+  end
+  return key
+end
+
 -- Store a short key and frame numbers for each distinct composite.
 -- Re-render candidates to confirm every match with native pixel equality.
 local function duplicate(sprite, seen, key, frame, image)
@@ -153,19 +172,8 @@ local function inspect(sprite, options, selected, limit, edge, tolerance)
       if math.abs(delta) > tolerance then record("alignment",frame,delta) end
     end
     if not selected.strays and not selected.duplicates then return end
-    local key,prevX,prevY = 0,-2,-2
-    for pixel in image:pixels(bounds) do
-      local value = pixel()
-      if selected.duplicates then key = key*31+value end
-      if selected.strays and alpha(value)>0 then
-        -- Only the start of a visible horizontal run can be isolated.
-        local x,y = pixel.x,pixel.y
-        if (y ~= prevY or x ~= prevX+1) and isolated(image,x,y,report.width,report.height) then
-          record("strays",frame,x,y)
-        end
-        prevX,prevY = x,y
-      end
-    end
+    local function stray(x,y) record("strays",frame,x,y) end
+    local key = inspection.scan(image,bounds,selected.strays and stray,selected.duplicates)
     if selected.duplicates then
       local match = duplicate(sprite,seen,tostring(bounds).."/"..key,frame,image)
       if match then record("duplicates",frame,match) end
@@ -176,14 +184,14 @@ local function inspect(sprite, options, selected, limit, edge, tolerance)
     report.duration_ms = report.duration_ms+render.duration(sprite,i)
     if visual then scan(i) end
   end
-  if selected.unused then unused(sprite,first,last,record) end
+  if selected.unused then inspection.unused(sprite,first,last,record) end
   return report
 end
 
 -- Check the request before running any program. Resolve the timeline on
 -- the inspected sprite, which can include newly staged frames and tags.
 local fields = {checks=true,limit=true,from=true,to=true,tag=true,edge=true,tolerance=true}
-return function(options, nested)
+function inspection.prepare(options, nested)
   if options == true then
     options = {}
   else
@@ -204,3 +212,5 @@ return function(options, nested)
          "Edge and tolerance require the alignment check")
   return function(sprite) return inspect(sprite,options,selected,limit,edge,tolerance) end
 end
+
+return inspection

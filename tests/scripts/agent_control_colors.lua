@@ -87,6 +87,9 @@ local function twoPalettes()
 end
 
 sprite = twoPalettes()
+assert(not run("stage.cleanup{unused=true}").ok)
+assert(not run("stage.cleanup{duplicates=true}").ok)
+assert(run("stage.cleanup{strays=true}").ok)
 local audit = handle(json.encode{op="inspect",checks={"unused"},limit=1})
 assert(audit.ok and audit.report.unused==508 and audit.report.examples.unused[1].palette_frame==1)
 audit = handle(json.encode{op="inspect",checks={"unused"},from=2})

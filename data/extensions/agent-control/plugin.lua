@@ -10,6 +10,11 @@ local function inspectionText(result)
       counts[#counts+1] = n .. " " .. (n == 1 and label or plural or label)
     end
   end
+  if report.structure then
+    add(report.structure.layers,"layer","layers")
+    add(report.structure.tags,"tag","tags")
+  end
+  if report.loop then add(report.loop.jumps,"jump","jumps") end
   add(report.empty,"empty")
   add(report.strays,"isolated pixel","isolated pixels")
   add(report.duplicates,"duplicate","duplicates")
@@ -153,6 +158,10 @@ local function openPanel(directory, marker)
       else
         images = view
       end
+    elseif result.manifest then
+      text = "Exported " .. result.assets .. (result.assets == 1 and " asset" or " assets") ..
+             " to " .. app.fs.fileName(result.directory)
+      images = view
     elseif result.sheet or result.gif then
       text = "Exported " .. result.frames .. (result.frames == 1 and " frame" or " frames") ..
              " to " .. app.fs.fileName(result.directory)

@@ -31,6 +31,12 @@ local function changes(a, b, visit)
   end
 end
 
+function feedback.changedPixels(a,b)
+  local count = 0
+  changes(a,b,function() count = count+1 end)
+  return count
+end
+
 local function measure(view, options)
   local live, preview = view.live, view.preview
   local left, top, right, bottom = live.width, live.height, -1, -1

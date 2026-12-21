@@ -75,9 +75,10 @@ function structure.validate(plan)
     check(cel, cel.layer.id, cel.frameNumber, cel.position, cel.opacity, cel.zIndex,
           cel.data, cel.color.rgbaPixel, image.id, image.spec)
     if merging then check(#cel.properties) end
-    -- Edits and mask sources already have byte snapshots in the session.
-    if not plan.originals[image.id] and not seen[image.id] then
-      check(image.bytes)
+    -- Only surviving edits validate their own pixels. Reuse earlier
+    -- snapshots for masks and edits that cancelled each other out.
+    if not plan.images[image.id] and not seen[image.id] then
+      check(previous and image.bytes or plan.snapshot(image))
       seen[image.id] = true
     end
   end
@@ -357,6 +358,7 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running,
     assert(cel and cel.sprite == source, "Expected a cel of the active sprite")
     local dest = key(raster(cel.layer))
     local first = checkIndex(cel.frameNumber,frameCount())
+    assert(not plan.images[cel.image.id], "Cannot edit a tween source in the same run")
     local poses, ms = tween.prepare(stage,cel,options,frameCount())
     if ms then stage.duration(first,ms) end
     local ref = {layer=dest,frame=first,image=cel.image.id,position=cel.position}

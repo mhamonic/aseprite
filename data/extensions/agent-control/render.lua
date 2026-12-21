@@ -66,6 +66,29 @@ function render.temporary(create, inspect)
   return result
 end
 
+-- Only used on a disposable sprite. Keep the selected group's children
+-- as drawn and restore siblings before processing the next layer.
+function render.isolate(sprite,layer,reveal)
+  local changed = {}
+  while layer and layer ~= sprite do
+    if not reveal then
+      assert(layer.isVisible and layer.opacity ~= 0,"Alignment target is hidden")
+    end
+    local parent = layer.parent
+    for _,sibling in ipairs(parent.layers) do
+      local visible = sibling == layer
+      if sibling.isVisible ~= visible then
+        changed[#changed+1] = sibling
+        sibling.isVisible = visible
+      end
+    end
+    layer = parent
+  end
+  return function()
+    for _,item in ipairs(changed) do item.isVisible = not item.isVisible end
+  end
+end
+
 local function proposed(sprite, plan, frame, inspect)
   return render.temporary(function() return Sprite(sprite) end, function(copy)
     local function target(source)
@@ -75,7 +98,7 @@ local function proposed(sprite, plan, frame, inspect)
 
     colors.apply(plan, copy)
     for _, edit in ipairs(plan.fields) do
-      if edit.key ~= "name" then target(edit.layer)[edit.key] = edit.after end
+      target(edit.layer)[edit.key] = edit.after
     end
     for _, edit in pairs(plan.images) do
       if not frame or plan.steps or plan.shrunkSize or edit.allLinks or edit.frame == frame then

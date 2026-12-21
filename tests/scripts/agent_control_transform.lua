@@ -214,11 +214,13 @@ verify(sprite,view)
 assert(layer:cel(1).image:getPixel(3,3)==a and layer:cel(3).image:isEmpty())
 app.undo()
 assert(layer:cel(1).image:getPixel(2,1)==a and layer:cel(2).image:getPixel(2,1)==a)
-assert(not run([[
+result,id,view = run([[
   local cel = sprite.layers[1]:cel(1)
   stage.transform(cel,{dx=1})
   stage.transform(cel,{dy=1})
-]]).ok)
+]],nil,1)
+assert(result.ok and result.changes==1 and view.preview:getPixel(3,2)==a)
+assert(handle(json.encode{op="discard",preview_id=id}).ok)
 layer.isContinuous = true
 result,id = run(batch)
 sprite:newFrame(2)

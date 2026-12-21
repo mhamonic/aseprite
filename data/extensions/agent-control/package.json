@@ -1,8 +1,8 @@
 {
   "name": "agent-control",
   "displayName": "Agent Control",
-  "description": "Run trusted local Lua, import sprite sheets, align, retime and clean up animations, preview and apply edits in one Undo step, and export sheets and GIFs.",
-  "version": "0.18.0",
+  "description": "Use trusted local Lua to inspect sprites and animation loops, preview edits, apply them in one Undo step, and batch export sheets and GIFs.",
+  "version": "0.19.0",
   "publisher": "mhamonic",
   "categories": ["Scripts"],
   "contributes": {

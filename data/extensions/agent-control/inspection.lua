@@ -1,6 +1,8 @@
 -- Inspect native composites without returning pixels to the client.
 local render = require "render"
 local animation = require "animation"
+local loop = require "loop"
+local inventory = require "inventory"
 local inspection = {}
 local pc = app.pixelColor
 local alpha = pc.rgbaA
@@ -32,8 +34,9 @@ local function checks(list)
   local selected = {}
   for i=1,#list do
     local name = list[i]
-    assert(samples[name] and not selected[name], "Unknown or repeated inspection check")
-    selected[name] = samples[name]
+    assert((samples[name] or name == "loop" or name == "structure") and not selected[name],
+           "Unknown or repeated inspection check")
+    selected[name] = true
   end
   return selected
 end
@@ -152,8 +155,8 @@ local function duplicate(sprite, seen, key, frame, image)
   candidates[#candidates+1] = frame
 end
 
-local function inspect(sprite, options, selected, limit, edge, tolerance)
-  local first,last = animation.range(sprite,options)
+local function inspect(sprite, options, selected, limit, edge, tolerance, offset)
+  local first,last,direction = animation.range(sprite,options)
   local report = {width=sprite.width, height=sprite.height, first=first, last=last,
                   frames=last-first+1, duration_ms=0}
   for name in pairs(selected) do report[name] = 0 end
@@ -166,10 +169,13 @@ local function inspect(sprite, options, selected, limit, edge, tolerance)
     report.examples[check] = list
   end
 
+  local visit,finish
+  if selected.loop then visit,finish = loop.begin(direction,limit) end
   local seen = {}
   local function scan(frame)
     local image = render.composite(sprite,frame)
     local bounds = image:shrinkBounds()
+    if visit then visit(frame,image,bounds) end
     if bounds.isEmpty then
       if selected.empty then record("empty",frame) end
       return
@@ -188,18 +194,22 @@ local function inspect(sprite, options, selected, limit, edge, tolerance)
       if match then record("duplicates",frame,match) end
     end
   end
-  local visual = selected.duplicates or selected.strays or selected.alignment or selected.empty
+  local visual = selected.loop or selected.duplicates or selected.strays or selected.alignment or selected.empty
   for i=first,last do
     report.duration_ms = report.duration_ms+render.duration(sprite,i)
     if visual then scan(i) end
   end
+  if selected.structure then
+    report.structure = inventory.scan(sprite,first,last,limit,offset)
+  end
+  if finish then report.loop = finish() end
   if selected.unused then inspection.unused(sprite,first,last,record) end
   return report
 end
 
 -- Check the request before running any program. Resolve the timeline on
 -- the inspected sprite, which can include newly staged frames and tags.
-local fields = {checks=true,limit=true,from=true,to=true,tag=true,edge=true,tolerance=true}
+local fields = {checks=true,limit=true,offset=true,from=true,to=true,tag=true,edge=true,tolerance=true}
 function inspection.prepare(options, nested)
   if options == true then
     options = {}
@@ -213,13 +223,15 @@ function inspection.prepare(options, nested)
   end
   local selected = checks(options.checks)
   local limit = integer(options.limit,2,16)
+  assert(selected.structure or options.offset == nil, "Offset requires the structure check")
+  local offset = integer(options.offset,0,0x7fffffff)
   local tolerance = integer(options.tolerance,0,0x7fffffff)
   local edge = options.edge
   if edge == nil then edge = "bottom" end
   inspection.anchor(edge)
   assert(selected.alignment or (options.edge == nil and options.tolerance == nil),
          "Edge and tolerance require the alignment check")
-  return function(sprite) return inspect(sprite,options,selected,limit,edge,tolerance) end
+  return function(sprite) return inspect(sprite,options,selected,limit,edge,tolerance,offset) end
 end
 
 return inspection

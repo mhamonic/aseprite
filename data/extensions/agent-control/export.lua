@@ -3,9 +3,11 @@
 local render = require "render"
 local animation = require "animation"
 local timing = require "timing"
+local batch = require "batch"
 local fs = app.fs
 local fields = {
   op=true, preview_id=true, name=true, directory=true, format=true,
+  tags=true, layers=true, variants=true,
   tag=true, from=true, to=true, columns=true, padding=true, scale=true
 }
 
@@ -16,8 +18,13 @@ local function integer(value, default, min, max, key)
   return math.tointeger(value)
 end
 
-local function capture(sprite, request, sheet)
-  local first, last, direction = animation.range(sprite, request)
+local function capture(sprite, request, sheet, tag, variant)
+  local first, last, direction
+  if tag and tag.index then
+    first,last,direction = tag.first,tag.last,tag.direction
+  else
+    first,last,direction = animation.range(sprite, request)
+  end
   local count = last-first+1
   local scale = integer(request.scale, 1, 1, 65535, "scale")
   local w, h = sprite.width*scale, sprite.height*scale
@@ -45,6 +52,8 @@ local function capture(sprite, request, sheet)
          "Export too large. Reduce scale, padding or frame range")
   for i=first,last do
     local image = render.composite(sprite, i)
+    if variant == "flipX" or variant == "flipXY" then image:flip(FlipType.HORIZONTAL) end
+    if variant == "flipY" or variant == "flipXY" then image:flip(FlipType.VERTICAL) end
     if scale > 1 then image:resize(w, h) end
     table.insert(clip.frames, {image=image, ms=render.duration(sprite, i)})
   end
@@ -116,8 +125,8 @@ local function checkImage(path, header, trailer)
   assert(complete, "Incomplete export file " .. fs.fileName(path))
 end
 
-local function verify(paths, clip, target, preview)
-  local reply = {ok=true, directory=target, frames=#clip.frames, preview_id=preview}
+local function verify(paths, clip)
+  local reply = {frames=#clip.frames}
   for key, path in pairs(paths) do
     reply[key] = fs.fileName(path)
   end
@@ -159,28 +168,57 @@ return function(request, directory, sprite, plan)
   assert(directory and fs.isDirectory(directory), "Export directory does not exist")
   local target = fs.joinPath(directory, name)
   available(target)
-  local clip = render.inspect(sprite, plan, function(source) return capture(source, request, sheet) end)
+  local multiple = request.tags ~= nil or request.layers ~= nil or request.variants ~= nil
 
-  -- Publish the whole set together. Native commands can return without
-  -- writing a file, so verify their output before renaming the directory.
+  -- Record paths before invoking native encoders, including the current
+  -- asset in case a later file fails. Publish the whole folder at once.
   local temp = fs.joinPath(directory, "agent-export-" .. tostring(Uuid()))
-  local paths = {}
-  if sheet then
-    paths.sheet = fs.joinPath(temp, name .. ".png")
-    paths.data = fs.joinPath(temp, name .. ".json")
+  local files = {}
+  local function output(filename)
+    local path = fs.joinPath(temp,filename)
+    files[#files+1] = path
+    return path
   end
-  if gif then paths.gif = fs.joinPath(temp, name .. ".gif") end
-  assert(fs.makeDirectory(temp), "Could not create export folder")
-  local ok, result = pcall(function()
+  local function save(clip,stem)
+    local paths = {}
+    if sheet then
+      paths.sheet = output(stem .. ".png")
+      paths.data = output(stem .. ".json")
+    end
+    if gif then paths.gif = output(stem .. ".gif") end
     render.temporary(function() return Sprite(clip.w, clip.h, ColorMode.RGB) end,
                      function(copy) encode(copy, clip, paths) end)
-    local reply = verify(paths, clip, target, request.preview_id)
+    return verify(paths,clip)
+  end
+  local function encodeBatch(source)
+    local assets,frames = batch.encode(source,request,function(stem,tag,variant)
+      return save(capture(source,request,sheet,tag,variant),stem)
+    end)
+    local manifest = "manifest.json"
+    local content = json.encode{assets=assets}
+    local file = assert(io.open(output(manifest),"wb"))
+    local written = file:write(content)
+    assert(file:close() and written,"Could not write export manifest")
+    return {assets=#assets,frames=frames,manifest=manifest}
+  end
+  assert(fs.makeDirectory(temp), "Could not create export folder")
+  local ok, result = pcall(function()
+    local reply
+    if not multiple then
+      local clip = render.inspect(sprite,plan,function(source) return capture(source,request,sheet) end)
+      reply = save(clip,name)
+    elseif request.layers ~= nil and not plan then
+      reply = render.temporary(function() return Sprite(sprite) end,encodeBatch)
+    else
+      reply = render.inspect(sprite,plan,encodeBatch)
+    end
+    reply.ok,reply.directory,reply.preview_id = true,target,request.preview_id
     available(target)
     assert(os.rename(temp, target))
     return reply
   end)
   if not ok then
-    for _, path in pairs(paths) do
+    for _, path in ipairs(files) do
       if fs.isFile(path) then pcall(function() os.remove(path) end) end
     end
     pcall(function() fs.removeDirectory(temp) end)

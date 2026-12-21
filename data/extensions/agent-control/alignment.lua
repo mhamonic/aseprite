@@ -6,24 +6,6 @@ local render = require "render"
 local structure = require "structure"
 local alignment = {}
 
--- On the disposable copy, isolate a layer or group using Aseprite's own
--- compositor. Restore its siblings before the next staged operation.
-local function isolate(sprite,layer)
-  local hidden = {}
-  while layer and layer ~= sprite do
-    assert(layer.isVisible and layer.opacity ~= 0,"Alignment target is hidden")
-    local parent = layer.parent
-    for _,other in ipairs(parent.layers) do
-      if other ~= layer and other.isVisible then
-        hidden[#hidden+1] = other
-        other.isVisible = false
-      end
-    end
-    layer = parent
-  end
-  return hidden
-end
-
 local function collect(layers,frame,dx,dy,canvas,moves,byImage)
   for slot,entry in ipairs(layers) do
     local layer = entry.layer
@@ -80,7 +62,7 @@ end
 
 local function measure(sprite,layer,options,report)
   local first,last = animation.range(sprite,options)
-  local hidden = isolate(sprite,layer)
+  local restore = render.isolate(sprite,layer)
   local layers = structure.imageLayers(sprite)
   local moves,byImage = {},{}
   local values,target = coordinates(sprite,first,last,options)
@@ -107,7 +89,7 @@ local function measure(sprite,layer,options,report)
       assert(move.links >= 0,"Alignment would also move another linked cel")
     end
   end
-  for _,other in ipairs(hidden) do other.isVisible = true end
+  restore()
   return moves
 end
 

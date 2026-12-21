@@ -58,7 +58,17 @@ function colors.validate(plan)
     local current = list[i]
     assert(current.frameNumber == entry.frame and current == entry.before, "Palette changed")
     if entry.required then
-      assert(entry.required < #(entry.after or current), "Destination index is outside the palette")
+      local size = #(entry.after or current)
+      for id,highest in pairs(entry.required) do
+        local edit = plan.images[id]
+        -- A later step can remove a temporary high index. Only rescan
+        -- that image when the remaps could exceed the final palette.
+        if edit and highest >= size then
+          for pixel in edit.after.image:pixels() do
+            assert(pixel() < size, "Destination index is outside the palette")
+          end
+        end
+      end
     end
   end
 end
@@ -196,7 +206,7 @@ function colors.pixelTest(plan, cel, exact)
     return function(value) return alpha(value) ~= 0 end
   end
   local entry = paletteFor(plan,cel.frameNumber)
-  local palette = entry.before
+  local palette = entry.after or entry.before
   entry.visible = entry.visible or {}
   local cache = entry.visible
   return function(value)
@@ -237,7 +247,7 @@ function colors.install(stage, plan, running, selection, regular, checkCel, stor
       end
     end
     if count > 0 then
-      entry.after = after
+      entry.after,entry.visible = after,nil
       plan.paletteEdits = true
       plan.changes = plan.changes+1
     end
@@ -262,7 +272,8 @@ function colors.install(stage, plan, running, selection, regular, checkCel, stor
     local counts, best, high, total = {}, nil, 0, 0
     visit(target, function(cel)
       local visible = colors.pixelTest(plan,cel)
-      pixels(cel, cel.image, selection(), function(pixel)
+      local current = plan.current(cel)
+      pixels(current, current.image, selection(), function(pixel)
         local value = pixel()
         if not visible(value) then return end
         local n = (counts[value] or 0)+1
@@ -288,8 +299,9 @@ function colors.install(stage, plan, running, selection, regular, checkCel, stor
       if not info then
         info = {count=0, max=-1}
         seen[image.id] = info
-        local replacement = image:clone()
-        pixels(cel, replacement, selection(), function(pixel)
+        local current = plan.current(cel)
+        local replacement = current.image:clone()
+        pixels(current, replacement, selection(), function(pixel)
           local old = pixel()
           local new = mapping[old]
           if new ~= nil and new ~= old then
@@ -300,13 +312,14 @@ function colors.install(stage, plan, running, selection, regular, checkCel, stor
         end)
         if info.count > 0 then
           checkCel(cel)
-          storeImage(cel, replacement, cel.position, bulk)
+          storeImage(cel, replacement, current.position, bulk)
           if bulk then plan.bulkRemap = true end
         end
       end
       if mode == ColorMode.INDEXED and info.count > 0 then
         local entry = paletteFor(plan,cel.frameNumber)
-        entry.required = math.max(entry.required or -1,info.max)
+        entry.required = entry.required or {}
+        entry.required[image.id] = math.max(entry.required[image.id] or -1,info.max)
       end
       total = total+info.count
     end)

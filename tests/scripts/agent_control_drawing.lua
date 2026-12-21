@@ -115,7 +115,7 @@ id, view, changes = draw("d:pixel(-1,0,1) d:fill(8,0,1)")
 assert(changes == 0 and view.pixels_changed == 0)
 assert(apply(id).applied == 0 and cel.bounds == Rectangle(-1,3,3,2))
 
--- Reject invalid geometry, colors, failed callbacks and mixed image edits.
+-- Reject invalid geometry, colors, failed callbacks and stale image dimensions.
 for _,body in ipairs{"d:pixel(1.5,0,1)", "d:circle(2,2,-1,1)", "d:rect(0,0,1,0,1)",
                      "d:line(0,0,1,1,-1)", "d:gradient(1,1,2,2,{1})",
                      "d:pixel(1,1,1) error('abort')"} do

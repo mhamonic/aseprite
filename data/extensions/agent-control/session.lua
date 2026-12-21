@@ -156,39 +156,58 @@ local function preview(request)
     assert(cel, "Select an existing raster cel")
     checkLayer(sprite, cel.layer)
     checkRaster(cel.layer)
-    assert(not plan.images[cel.image.id], "Duplicate image")
+  end
+
+  -- Native objects stay live. Raster helpers read a detached working
+  -- image in canvas coordinates and keep the first snapshot for Apply.
+  function plan.current(cel)
+    local edit = plan.images[cel.image.id]
+    return edit and edit.after or cel
   end
 
   local function storeImage(cel, frozen, position, allLinks)
     local image = cel.image
+    local previous = plan.images[image.id]
     local moved = position ~= cel.position
+    if not moved and image:isEqual(frozen) then
+      if previous then
+        plan.images[image.id] = nil
+        plan.changes = plan.changes-1
+      end
+      return
+    end
+    -- A single-cel edit must never acquire permission to modify other
+    -- links just because a later whole-sprite remap touches it.
+    local shared = allLinks and (not previous or previous.allLinks)
     plan.images[image.id] = {
       cel=cel, layer=cel.layer, frame=cel.frameNumber, position=cel.position,
-      spec=image.spec, before=plan.snapshot(image), allLinks=allLinks,
+      spec=image.spec, before=plan.snapshot(image), allLinks=shared,
+      after={sprite=sprite,layer=cel.layer,frameNumber=cel.frameNumber,image=frozen,
+             position=position,bounds=Rectangle(position.x,position.y,frozen.width,frozen.height)},
       write=function(target)
         target.image = frozen
         if moved then target.position = position end
       end
     }
-    plan.changes = plan.changes + 1
+    if not previous then plan.changes = plan.changes + 1 end
   end
 
-  -- Programs can retain a drawing callback or a replacement image.
-  -- Remaps own their detached images and can store them directly.
-  local function storeCopy(cel, replacement, position)
-    if position == cel.position and cel.image:isEqual(replacement) then return end
-    storeImage(cel, replacement:clone(), position)
+  function stage.copy(cel)
+    checkCel(cel)
+    local current = plan.current(cel)
+    return current.image:clone(),Point(current.position.x,current.position.y)
   end
 
   function stage.image(cel, replacement)
     checkCel(cel)
-    local image = cel.image
+    local current = plan.current(cel)
+    local image = current.image
     -- Aseprite's Image:clone() need not preserve the original color space.
     assert(image.width == replacement.width and image.height == replacement.height and
            image.colorMode == replacement.colorMode and
            image.spec.transparentColor == replacement.spec.transparentColor,
            "Image size, mode and transparent color must match the cel")
-    storeCopy(cel, replacement, cel.position)
+    storeImage(cel,replacement:clone(),current.position)
   end
 
   local function active() return running end
@@ -201,17 +220,19 @@ local function preview(request)
 
   function stage.draw(cel, paint)
     checkCel(cel)
-    local replacement, position = paintCel(cel, paint)
+    local current = plan.current(cel)
+    local pending = plan.images[cel.image.id]
+    local replacement, position = paintCel(current, paint)
     checkCel(cel)
-    storeCopy(cel, replacement, position)
+    assert(plan.images[cel.image.id] == pending, "Overlapping edits inside a drawing callback")
+    -- A program can keep the drawing callback after it returns.
+    storeImage(cel,replacement:clone(),position)
   end
 
   function stage.transform(cel, options)
     checkCel(cel)
-    local n, image, pos = transform.single(stage,cel,options)
-    if image and (pos ~= cel.position or not image:isEqual(cel.image)) then
-      storeImage(cel,image,pos)
-    end
+    local n, image, pos = transform.single(stage,cel,options,plan.current(cel))
+    if image then storeImage(cel,image,pos) end
     return n
   end
 

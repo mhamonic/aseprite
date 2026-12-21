@@ -3,14 +3,17 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can [import sprite sheets](#import-sprite-sheets),
+ID. You can [reuse a saved program](#reuse-a-saved-program),
+[compose edits on one cel](#compose-edits-on-one-cel),
+[inspect loops and sprite structure](#inspect-loops-and-sprite-structure),
+[import sprite sheets](#import-sprite-sheets),
 [check sprite quality](#inspect-sprite-quality),
 [align animation frames](#align-animation-frames),
 [retime an animation](#retime-an-animation),
 [clean up artwork](#clean-up-artwork),
 [inspect selections](#select-and-mask-pixels),
 [compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
-play staged animations and [export sprite sheets and GIFs](#export-sprite-sheets-and-gifs).
+play staged animations and [batch export assets](#batch-export-assets).
 For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
 
 **Only run trusted code.** Anyone who can write to the session directory
@@ -111,6 +114,47 @@ before writing anything. Aseprite groups the stored changes into
 create no Undo entry. The client prints errors as JSON with
 `ok: false` and exits with status 1 for rejected requests.
 
+## Reuse a saved program
+
+With the Python client from 0.19.0, save a trusted Lua program once
+and send its name and fresh arguments on later calls. For example,
+[shift-ink.lua](examples/shift-ink.lua) moves the artwork, recolors
+its most common visible color and draws an outline in one preview.
+Select an unlinked RGB cel with room around the artwork and clear
+the selection first.
+
+```sh
+python3 misc/agent-control.py --save-script shift-ink docs/examples/shift-ink.lua
+python3 misc/agent-control.py '{"op":"run","script":"shift-ink","args":{"dx":1,"dy":-1,"r":255,"g":160,"b":48}}'
+```
+
+Review, Apply or Discard using the returned ID. A new run replaces
+the pending preview. The library commands work without an editor.
+
+```sh
+python3 misc/agent-control.py --list-scripts
+python3 misc/agent-control.py --show-script shift-ink
+python3 misc/agent-control.py --remove-script shift-ink
+```
+
+The default folder is `~/.aseprite-agent/scripts`. Set
+`ASEPRITE_AGENT_SCRIPTS` to choose a different private directory.
+Use 1–64 ASCII letters, digits, underscores or hyphens, with no leading
+hyphen. Save reads a UTF-8 file or stdin, up to 16 KiB, and refuses to
+overwrite a name. Check the source before running a saved script.
+Anyone able to change the library can change the Lua you run.
+
+The client expands `script` to `program` locally before sending a
+normal `run`. Use one of these fields per request. Direct mailbox
+clients must send `program`. The usual size limits apply after expansion.
+Apply uses the frozen preview even if the library changes.
+
+In a GUI test with the command above, the named request used 34 tokens
+and the same program inline used 200. With a 44-token reply, the repeat
+preview used 78 versus 244 tokens. These counts use the
+[benchmark](#measure-token-costs) with compact JSON and `o200k_base`.
+They exclude saving the file, Apply and tool definitions.
+
 ## Review a frame
 
 Click **Review** to compare the live frame with the pending preview in
@@ -176,7 +220,7 @@ python3 misc/agent-control.py '{"op":"inspect","preview_id":"<id>","checks":["st
 
 The reply's `report` includes the canvas width and height, the first
 and last frame numbers, frame count and total duration in milliseconds.
-Omit `checks` to run all five. Each requested check has a count, even
+Omit `checks` to run the five checks below. Each has a count, even
 when it finds nothing. `report.examples` appears only when there are
 examples to show. Set `limit` from 0 to 16 per check, default 2.
 
@@ -204,6 +248,49 @@ use exact indices and exclude the reserved transparent index. RGB and
 grayscale sprites use exact RGBA values, including alpha. A swatch
 unused in a tag may be used elsewhere. Check the full timeline before
 considering palette cleanup.
+
+### Inspect loops and sprite structure
+
+Extension 0.19.0 adds two optional checks. Request either or both on
+the live sprite, a `preview_id`, or inside `run.inspect`.
+
+```sh
+python3 misc/agent-control.py '{"op":"inspect","tag":"Walk","checks":["loop"],"limit":1}'
+python3 misc/agent-control.py '{"op":"inspect","checks":["structure"],"limit":8}'
+```
+
+**Loop** compares neighboring rendered frames and the transition back
+to the start. A tag follows its playback direction, including ping-pong
+turns. The check considers one repeating cycle regardless of the tag's
+repeat count. A numeric range plays forward.
+
+`report.loop` gives the number of `transitions`, `jumps`, and the final
+transition in `seam`. Each transition includes `from`, `to`, the count
+of changed RGBA `pixels`, and `jump`. When both frames have visible
+artwork, `dx` and `dy` track its bounding box center in whole pixels.
+The shift is the larger absolute offset, or zero for an empty endpoint.
+A jump exceeds twice the typical pixel count **or** twice the typical
+shift. Both typical values use the lower median over the cycle.
+`examples` shows up to `limit` jumps in playback order. Even with
+`limit: 0`, the seam is included. Treat jumps as review suggestions.
+An intentional cut may trigger one, and a static background can mask
+motion. The check measures per-frame changes without weighting durations.
+
+**Structure** reads native objects without rendering frames.
+`report.structure` counts layers (including groups), groups, cels,
+linked images and their cel exposures, tags, palettes and tilesets.
+It also reports the color `mode`. With a frame range, layers and tilesets
+cover the sprite, cels and links count exposures in range, tags overlap
+the range and palettes are those active in it.
+
+The nested `examples` contains up to `limit` entries each for `layers`,
+`tags`, `links` and `palettes`. Use `limit: 0` for totals, or set
+`offset` to skip that many entries in each list. Layer indices start at
+1 in native stack order, visiting groups before their children.
+`parent` gives the containing group's index. Visibility and editability
+are the layer's own flags. Tag indices use the full sprite's tag order.
+These indices can select duplicate names in a [batch export](#batch-export-assets).
+Refresh them after structural changes.
 
 ### Check proposed edits in one request
 
@@ -303,12 +390,13 @@ of program text.
   links. This helper excludes background, reference and tilemap cels.
 * [Edit tilemaps and tilesets](#edit-tilemaps-and-tilesets) with `stage.tiles`
   for cell placement and `stage.tile` for shared artwork.
+* `stage.copy(cel)` returns a detached copy of the current staged image
+  and its canvas position. Pass the edited image to `stage.image`.
 * `stage.draw(cel, function(d) ... end)` draws on a detached copy of an
-  existing, unlinked raster cel. Put all strokes for one cel in the same
-  callback. Use either `stage.draw` or `stage.image` for that cel. Each
-  changed cel counts once.
+  existing, unlinked raster cel. Finish the callback before calling
+  another image edit on that cel.
 * For color analysis, swatch edits and pixel replacement, see the
-  [color helpers](#analyze-and-edit-colors). Use one image edit per cel.
+  [color helpers](#analyze-and-edit-colors).
 * [Selection helpers](#select-and-mask-pixels) can limit drawings and
   color edits to a temporary mask or stage a new document selection.
 * [Transform artwork](#transform-artwork) with `stage.transform(cel, options)`
@@ -334,7 +422,7 @@ including off-canvas pixels and pixels outside a selection. Pass
 
 ```lua
 local cel = assert(app.cel, "Select a cel")
-local copy = cel.image:clone()
+local copy = stage.copy(cel)
 local changed = 0
 for pixel in copy:pixels() do
   if pixel() == args.from then
@@ -345,6 +433,35 @@ end
 stage.image(cel, copy)
 return changed .. " matching pixels"
 ```
+
+### Compose edits on one cel
+
+In 0.19.0, consecutive raster calls on an existing cel see the result of
+the previous call. For example, on an unlinked RGB cel with no selection,
+move the artwork one pixel right, recolor its white pixels, then outline it.
+
+```lua
+local cel = assert(app.cel)
+stage.transform(cel,{dx=1})
+stage.replace(cel,0xffffffff,app.pixelColor.rgba(255,160,48))
+stage.draw(cel,function(d) d:outline(app.pixelColor.rgba(24,16,54)) end)
+return "Moved, recolored and outlined"
+```
+
+`stage.mask` and `stage.histogram` read the staged pixels and use the
+staged palette for indexed transparency. Native
+`cel.image` and `cel.position` keep showing the live sprite. Use
+`local image, position = stage.copy(cel)` for custom Lua between steps.
+Convert JSON pixel values with `math.tointeger` when using native
+`image:drawPixel`. A replacement must match the current staged dimensions,
+which can change when a cropped cel moves or grows.
+
+The final image and position count once. Restoring both to the original
+values removes that change. Apply checks the live source, and all edits
+share one Undo step. For linked images, use sprite-wide remaps. Keep
+[tween sources](#tween-a-cel) unchanged. Structural operations and
+[cleanup](#clean-up-artwork) run on the resulting artwork and can add
+their own changes.
 
 ## Align animation frames
 
@@ -476,7 +593,7 @@ Clipping or resizing that would discard all source artwork is rejected.
 
 The return value counts pixels placed, including matches with existing
 pixels. An empty source returns zero. Each changed cel counts once toward
-`changes`. Use one image edit per cel. The optional `select` uses the
+`changes`. The optional `select` uses the
 run's one selection change, so omit it inside `stage.withMask` or when
 staging a separate selection.
 
@@ -521,8 +638,8 @@ it over different artwork.
 | `stage.deselect()` | Clear the selection. Subsequent edits can use the whole canvas. |
 | `stage.withMask(mask, fn)` | Use a temporary selection during `fn()`, restore the previous one and return the callback results. |
 
-Cel masks read the original regular raster cel, including hidden or
-locked layers. They ignore the existing selection. To restrict the result,
+Cel masks read the latest staged pixels of a regular raster cel, including
+hidden or locked layers. They ignore the existing selection. To restrict the result,
 call `mask:intersect(stage.mask())` when a selection exists. You can also
 start with `Selection(x,y,width,height)`, combine shapes using `:add()`
 and `:subtract()`, or move them with `mask.origin = Point(x,y)`.
@@ -1058,6 +1175,38 @@ either axis. The sheet including padding, or the combined source frames
 for GIF alone, can contain up to 33,554,432 pixels. Reduce the scale or
 export a shorter range for larger animations.
 
+### Batch export assets
+
+With 0.19.0, add any of `tags`, `layers` or `variants` to an export.
+For example, export each animation tag facing both ways, or split
+one tag into separate equipment and body sheets.
+
+```sh
+python3 misc/agent-control.py '{"op":"export","name":"Animations","tags":true,"variants":["original","flipX"],"format":"both"}'
+python3 misc/agent-control.py '{"op":"export","name":"Parts","tag":"Walk","layers":["Body","Hat"]}'
+```
+
+| Field | Choices |
+| --- | --- |
+| `tags` | `true` for every tag or an array of names or one-based indices. Omit `tag`, `from` and `to` when using this field. |
+| `layers` | `true` for every non-group layer, or an array of layer or group names or one-based indices from [structure inspection](#inspect-loops-and-sprite-structure). Omit for the visible composite. |
+| `variants` | An array chosen from `"original"`, `"flipX"`, `"flipY"`, `"flipXY"`. Flips mirror the entire canvas before scaling. The default is the original only. |
+
+Each array must be nonempty with distinct entries. Names must resolve
+uniquely. The exporter produces one asset for each combination, up to
+256 assets. Each uses the selected format and the usual size limits.
+An explicit `columns` must fit the shortest clip. Selected layers and
+their ancestors are shown on a disposable copy, even when hidden.
+Selecting a group preserves the visibility of its children.
+
+The reply gives `directory`, `assets` (count), `frames` (total source
+exposures) and `manifest` (`manifest.json`). The manifest's `assets`
+array maps numbered, filesystem-safe filenames to the original labels,
+indices where selected, variant and per-asset counts. A preview export
+uses the proposed layer and tag order. The exporter processes one asset
+at a time and publishes the folder only after all files pass validation.
+For a large batch, increase the client's `--timeout`.
+
 ## Draw on a cel
 
 In an RGB sprite with an active raster cel, this request previews a
@@ -1198,7 +1347,8 @@ build/agent-bench-env/bin/python misc/agent-control-benchmark.py --encoding o200
 
 ## Test
 
-With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
+Run `python3 tests/agent_control_client.py` to test the local program
+library. With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
 run `cd tests && bash run-tests.sh agent_control`. The test exercises
 the live Lua API, preview validation, the file exchange, frame rendering,
 PNG cleanup and Undo/Redo. It compares the proposed frame with the
@@ -1214,6 +1364,8 @@ linked cels, hold timing, tag boundaries, indexed remapping and Undo.
 Alignment tests cover grouped poses, clipped pixels, linked positions,
 reference frames and median baselines. Retiming tests check exact totals,
 speed, fractional frame rates, playback order and native limits.
+Tests also check loop seams, paged layer inventories, composable raster
+edits, linked images, mirrored exports and cleanup after a batch failure.
 The startup test drives the
 panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

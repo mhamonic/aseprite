@@ -1,4 +1,4 @@
--- All reads come from the original image. A detached destination allows
+-- Each transform reads its input snapshot. A detached destination allows
 -- moves and copies to overlap without sampling previously written pixels.
 local masks = require "masks"
 local transform = {}
@@ -84,7 +84,7 @@ local function geometry(box, canvas, options)
 end
 
 -- Prepare the source just once when generating a sequence of poses.
-function transform.prepare(stage, cel)
+function transform.prepare(stage, cel, current)
   local canvas = cel.sprite.bounds
   local source = stage.mask(cel)
   if source.isEmpty then return end
@@ -95,6 +95,7 @@ function transform.prepare(stage, cel)
     source:intersect(mask)
     if source.isEmpty then return end
   end
+  cel = current or cel
   return {source=source, box=mask.isEmpty and source.bounds or mask.bounds,
           canvas=canvas, old=cel.bounds, original=cel.image, clear=cel.sprite.transparentColor}
 end
@@ -144,9 +145,9 @@ function transform.render(prepared, options)
   return n, image, Point(bounds.x+crop.x,bounds.y+crop.y), finish and finish()
 end
 
-function transform.single(stage,cel,input)
+function transform.single(stage,cel,input,current)
   local options = transform.optionsFor(input)
-  local prepared = transform.prepare(stage,cel)
+  local prepared = transform.prepare(stage,cel,current)
   if not prepared then return 0 end
   local n, image, pos, selection = transform.render(prepared,options)
   if selection then stage.selection(selection) end

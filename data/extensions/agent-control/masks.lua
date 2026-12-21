@@ -32,7 +32,7 @@ function masks.validate(plan)
       assert(cel == src.cel and cel.position == src.position and
              cel.image.id == src.id and cel.image.spec == src.spec,
              "Mask source cel changed")
-      if not plan.images[src.id] and not checked[src.id] then
+      if not plan.before and not plan.images[src.id] and not checked[src.id] then
         assert(cel.image.bytes == plan.originals[src.id], "Mask source pixels changed")
         checked[src.id] = true
       end
@@ -71,7 +71,9 @@ local function fromCel(plan, cel, exact)
     cel=cel, layer=cel.layer, frame=cel.frameNumber, position=pos,
     id=image.id, spec=image.spec
   }
-  local area = cel.bounds & plan.canvas
+  local current = plan.current(cel)
+  image,pos = current.image,current.position
+  local area = current.bounds & plan.canvas
   if area.isEmpty then return Selection() end
   local record, finish = masks.builder(area)
   local rect = Rectangle(area.x-pos.x,area.y-pos.y,area.width,area.height)

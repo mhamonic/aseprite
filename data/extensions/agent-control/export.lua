@@ -2,6 +2,7 @@
 -- and write files, but never receive the live sprite or the pending plan.
 local render = require "render"
 local animation = require "animation"
+local timing = require "timing"
 local fs = app.fs
 local fields = {
   op=true, preview_id=true, name=true, directory=true, format=true,
@@ -76,13 +77,13 @@ local function encode(sprite, clip, paths)
     -- Use GIF-compatible delays on the scratch document to avoid
     -- Aseprite's format warning. Keep the original timings for JSON.
     local ms = paths.gif and math.max(20, frame.ms//10*10) or frame.ms
-    sprite.frames[i].duration = (ms + 0.01)/1000
+    timing.set(sprite.frames[i],ms)
   end
   if paths.gif then saveGif(paths.gif, clip.direction) end
   if paths.sheet then
     if paths.gif then
       for i, frame in ipairs(clip.frames) do
-        sprite.frames[i].duration = (frame.ms + 0.01)/1000
+        timing.set(sprite.frames[i],frame.ms)
       end
     end
     for _, item in ipairs(clip.tags) do

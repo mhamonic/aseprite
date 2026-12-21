@@ -354,6 +354,7 @@ return function(directory)
         local parts = {}
         if plan.importFrames then parts[#parts+1] = sheets.summary(plan) end
         if plan.alignment then parts[#parts+1] = alignment.summary(plan.alignment) end
+        if plan.retimeSummary then parts[#parts+1] = plan.retimeSummary end
         if plan.cleanup then parts[#parts+1] = cleanup.summary(plan.cleanup) end
         plan.summary = table.concat(parts,". ")
       end

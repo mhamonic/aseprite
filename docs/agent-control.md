@@ -6,6 +6,7 @@ By default the client receives a summary, a change count and a preview
 ID. You can [import sprite sheets](#import-sprite-sheets),
 [check sprite quality](#inspect-sprite-quality),
 [align animation frames](#align-animation-frames),
+[retime an animation](#retime-an-animation),
 [clean up artwork](#clean-up-artwork),
 [inspect selections](#select-and-mask-pixels),
 [compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
@@ -318,6 +319,8 @@ of program text.
   to create editable cels, frames and tags from a PNG grid or Aseprite JSON.
 * [Align animation frames](#align-animation-frames) with `stage.align(options)`
   to correct horizontal jitter or uneven baselines.
+* [Retime an animation](#retime-an-animation) with `stage.retime(options)`
+  to change the speed, total length or frame rate of a sequence.
 * [Clean up artwork](#clean-up-artwork) with `stage.cleanup(options)` to
   remove isolated pixels, combine holds or compact the palette.
 
@@ -791,6 +794,7 @@ leaves the original sprite alone.
 | Staging call | Effect |
 | --- | --- |
 | `stage.duration(frame, ms)` | Set an integer duration of 1 to 65,535 milliseconds. Native `Frame.duration` reads seconds. |
+| `stage.retime(options)` | Adjust all frame durations in a tag, frame range or the whole animation. |
 | `stage.newTag(name, first, last, options)` | Mark an inclusive range. Return a handle for other tag calls in the same run. |
 | `stage.tag(tag, patch)` | Change fields on a native tag or a new tag handle. |
 | `stage.deleteTag(tag)` | Remove the tag and keep the frames. |
@@ -812,6 +816,56 @@ stage.tag(tag, {name="Turn", aniDir=AniDir.PING_PONG, repeats=2})
 stage.duration(tag.toFrame.frameNumber, 180)
 return "Play Turn forward and back"
 ```
+
+### Retime an animation
+
+With extension 0.18.0 or later, `stage.retime(args)` calculates new
+durations inside Aseprite. For example, suppose the Walk tag spans
+frames 2–4 with durations of 100, 200 and 100 ms. Preview a 1,001 ms
+version and play the tag in the panel.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.retime(args)","args":{"tag":"Walk","total":1001},"play":"tag","frame":3}'
+```
+
+The preview uses 250, 501 and 250 ms. The longer middle pose keeps its
+relative emphasis. The reply includes the before and after totals,
+the number of changed durations and a preview ID. Apply commits the
+timing edits in one Undo step. Artwork, links and tags stay intact.
+
+To preview the original span at twice its speed, run this alternative
+before applying. A new run replaces the pending preview.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.retime(args)","args":{"from":2,"to":4,"speed":2},"render":true,"view":"stats","frame":3}'
+```
+
+Choose a unique `tag` or inclusive `from` and `to` frame numbers starting
+at 1. Omit the range to use the whole timeline. Choose one timing mode.
+
+| Option | Effect |
+| --- | --- |
+| `total` | Set the exact duration in whole milliseconds, scaling existing holds proportionally. |
+| `speed` | Divide the original total by this positive factor and round once to the nearest millisecond. Use `2` for double speed or `0.5` for half speed. |
+| `ms` | Give every frame the same whole number of milliseconds. |
+| `fps` | Set a uniform frame rate. Aseprite stores whole milliseconds, so 24 fps uses a mix of 41 and 42 ms and takes exactly one second for 24 frames. |
+
+Each frame counts once in timeline order, including empty frames.
+Ping-pong direction and repeats affect playback only. Timing is shared
+by all layers, so all layers and groups must be editable. The top-level
+`frame` selects the frame to review or the tag to play. It does not
+change the range being retimed.
+
+Each frame must last 1–65,535 ms. Proportional retiming holds frames
+at those limits when necessary and distributes the remaining time
+across the other frames. Impossible totals and frame rates fail
+before a preview ID is issued. Rounding is cumulative so individual
+rounding errors do not add up over a long clip.
+
+Retiming uses earlier staged edits, including new frames, imported
+tags and previous timing changes. Each changed duration counts once
+per pass. Use [inspection](#inspect-sprite-quality) with the same
+range to check the final `duration_ms`. Place cleanup last.
 
 ### Tween a cel
 
@@ -1158,6 +1212,8 @@ Inspection tests compare staged and applied reports, including keyed
 palettes and nonconsecutive repeats. Cleanup tests cover selections,
 linked cels, hold timing, tag boundaries, indexed remapping and Undo.
 Alignment tests cover grouped poses, clipped pixels, linked positions,
-reference frames and median baselines. The startup test drives the
+reference frames and median baselines. Retiming tests check exact totals,
+speed, fractional frame rates, playback order and native limits.
+The startup test drives the
 panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

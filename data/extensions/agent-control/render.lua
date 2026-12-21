@@ -2,6 +2,7 @@
 -- positions, frame palettes and transparency match the editor.
 local structure = require "structure"
 local animation = require "animation"
+local duration = require("timing").duration
 local colors = require "colors"
 local render = {}
 
@@ -45,10 +46,6 @@ local function restoreRange(range)
   if #range.colors > 0 then app.range.colors = range.colors end
   if #range.tiles > 0 then app.range.tiles = range.tiles end
   if #range.slices > 0 then app.range.slices = range.slices end
-end
-
-local function duration(sprite, frame)
-  if frame <= #sprite.frames then return math.floor(sprite.frames[frame].duration * 1000 + 0.5) end
 end
 
 render.composite = composite

@@ -4,6 +4,7 @@ local inspection = require "inspection"
 local structure = require "structure"
 local render = require "render"
 local animation = require "animation"
+local timing = require "timing"
 local colors = require "colors"
 local cleanup = {}
 local pc = app.pixelColor
@@ -117,7 +118,7 @@ local function mergeFrames(sprite,layers,shared,first,last,edit,report)
         -- zero in batch mode. Keep it on the same pose in the editor.
         local cursor = app.sprite == target and app.frame.frameNumber
         target:deleteFrame(i)
-        target.frames[i-1].duration = (ms+0.01)/1000
+        timing.set(target.frames[i-1],ms)
         if cursor then
           if cursor >= i then cursor = cursor-1 end
           if app.frame.frameNumber ~= cursor then app.frame = cursor end

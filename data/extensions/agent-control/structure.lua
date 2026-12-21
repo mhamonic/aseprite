@@ -3,6 +3,7 @@
 local structure = {}
 local animation = require "animation"
 local tween = require "tween"
+local timing = require "timing"
 local tiles = require "tiles"
 
 -- Frame, group and global color edits can affect otherwise untargeted cels.
@@ -334,18 +335,7 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running,
     if from ~= to then timeline(function(sprite) moveFrame(sprite, from, to) end) end
   end
 
-  function stage.duration(index, ms)
-    index = checkIndex(index, frameCount())
-    assert(type(ms) == "number" and math.tointeger(ms) == ms and ms >= 1 and ms <= 65535,
-           "Expected a duration of 1..65535 milliseconds")
-    timeline(function(sprite)
-      local frame = sprite.frames[index]
-      if frame.duration == ms/1000 then return false end
-      -- Aseprite truncates seconds * 1000. Stay inside the requested
-      -- millisecond even when floating point conversion rounds down.
-      frame.duration = (ms + 0.01)/1000
-    end)
-  end
+  timing.install(stage,plan,timeline,frame)
 
   local function position(p)
     local function coordinate(v)

@@ -4,8 +4,8 @@ Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
 ID. You can [inspect selections](#select-and-mask-pixels),
-[compare palettes](#analyze-and-edit-colors), play staged animations
-and [export sprite sheets and GIFs](#export-sprite-sheets-and-gifs).
+[compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
+play staged animations and [export sprite sheets and GIFs](#export-sprite-sheets-and-gifs).
 For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
 
 **Only run trusted code.** Anyone who can write to the session directory
@@ -226,7 +226,9 @@ of program text.
   cel. Use a detached copy with the same dimensions, color mode and
   transparent color. Each changed image counts once. Apply checks the
   cel, layer, frame, position, image identity, specification, pixels and
-  links. Background, reference and tilemap cels are unsupported.
+  links. This helper excludes background, reference and tilemap cels.
+* [Edit tilemaps and tilesets](#edit-tilemaps-and-tilesets) with `stage.tiles`
+  for cell placement and `stage.tile` for shared artwork.
 * `stage.draw(cel, function(d) ... end)` draws on a detached copy of an
   existing, unlinked raster cel. Put all strokes for one cel in the same
   callback. Use either `stage.draw` or `stage.image` for that cel. Each
@@ -523,7 +525,7 @@ structural call counts once, excluding moves that change nothing.
 * Moving or deleting a group requires all children to be editable.
   Timeline changes require every layer to be editable. Frame insertion
   and deletion use Aseprite's native tag adjustments.
-* Cel operations require regular raster layers. Omit `content` for a
+* The cel helpers in this table require regular raster layers. Omit `content` for a
   blank canvas or pass an image matching the mode and transparent color.
   An optional `Point(x,y)` sets the top left, defaulting to the origin
   for new cels and the current position for moves. Linked cels cannot
@@ -536,6 +538,71 @@ layer tree, frame timing, tags, cel state and pixels, storing linked image
 bytes once. Review and Apply check it and the Undo count. This uses extra
 memory on large sprites and can reject unrelated edits. The snapshot and
 the list of changes stay inside Aseprite.
+
+## Edit tilemaps and tilesets
+
+With extension 0.13.0 or later, use `stage.tiles` to change **which tile
+appears in each cell**. Use `stage.tile` to change **the artwork everywhere
+a tile is used**, including other layers and frames sharing the tileset.
+
+Try the [creek example](examples/creek.lua) on a blank **256×160 RGB**
+sprite with no selection. The program creates a native map with nine
+reusable tiles, including a mirrored riverbank. Apply the preview to
+keep all 160 cells in one Undo step.
+
+```sh
+python3 -c 'import json,sys; print(json.dumps(dict(op="run",render=True,program=sys.stdin.read())))' < docs/examples/creek.lua | python3 misc/agent-control.py
+```
+
+Select the Creek cel and try replacing the bridge with water. This
+request returns `4 cells` and a preview ID. The map stays inside Aseprite.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","args":{"old":9,"new":7},"program":"return stage.tiles(app.cel,function(m) m:replace(args.old,args.new) end)..\" cells\""}'
+```
+
+Inspect the result with **Review** or **Highlight changes**. Discard
+to keep the bridge, or Apply to commit the four cells as one cel edit.
+
+| Call | Effect |
+| --- | --- |
+| `stage.newTilemap(name, w, h, parent, index)` | Create a layer with a fresh tileset and return its handle. Tile dimensions are in pixels. Parent and stack index are optional, as for `stage.newLayer`. |
+| `stage.newTile(layer, content)` | Append a tile and return its numeric index. Use the index in later map callbacks in the same program. |
+| `stage.tile(layer, index, content)` | Replace artwork at an existing nonzero index. Every layer sharing that tileset and its ancestors must be editable. |
+| `stage.newTileCel(layer, frame, paint)` | Create a full grid at pixel (0,0) in an empty frame slot. Frames start at 1. |
+| `stage.tiles(cel, paint)` | Edit an existing unlinked map. Keep all writes to one cel in one callback. Edit it before moving its frame. |
+
+Tile `content` is a matching image or a [drawing callback](#draw-on-a-cel)
+in tile-local pixels. Appending starts with a transparent tile. Replacing
+starts with a copy of the original artwork. These shared edits ignore
+the canvas selection. Tile 0 is reserved for empty cells.
+
+Both map helpers call `paint(m)` once and return the number of cells
+whose final values changed. A changed cel counts once in the request's
+`changes`. Use `m.width` and `m.height` for the grid size in cells.
+Coordinates start at (0,0) in the first cell touching the canvas.
+`m.origin` is that cell's top left in sprite pixels. The grid includes
+partial edge cells. Cropped maps can grow, preserving off-canvas cells.
+
+| Map method | Effect |
+| --- | --- |
+| `m:get(x,y)` | Return the current tile index and flip flags as two values. |
+| `m:count(index)` | Count visible grid cells with this index, including flips. |
+| `m:set(x,y,index,flags)` | Place a tile or clear the cell with index 0. Flags default to 0. |
+| `m:fill(x,y,w,h,index,flags)` | Fill a rectangle measured in cells. |
+| `m:replace(old,new)` | Replace all matching indices, preserving flip flags unless clearing. |
+| `m:copy(x,y,w,h,toX,toY)` | Copy a rectangle including flags. Overlapping copies read the original block. |
+
+Combine `app.pixelColor.TILE_XFLIP`, `TILE_YFLIP` and `TILE_DFLIP` with
+Lua's bitwise OR operator. Regions must fit the grid. A selection or
+temporary mask limits writes to cells whose center pixel is selected,
+clamped to the canvas at partial edges. Reads still cover the whole grid.
+
+Tile edits use the structural snapshot described above and check map
+references and tileset pixels before Review, export or Apply. Large
+maps and tilesets use extra memory. Each tile axis is limited to 65,535
+pixels. Each tile image or working map can hold up to 33,554,432 pixels
+or cells respectively.
 
 ## Animate and play a preview
 
@@ -853,6 +920,8 @@ PNG cleanup and Undo/Redo. It compares the proposed frame with the
 rendered result after Apply. The animation test compares the bounce
 example with the applied composite and timing. Export tests reopen PNGs
 and GIFs, check metadata, and exercise stale previews, destination
-collisions and cancelled writes. The startup test drives
+collisions and cancelled writes. Tilemap tests cover shared tilesets,
+flips, cropped cels, masks, stale content and the creek example.
+The startup test drives
 the panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

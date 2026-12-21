@@ -212,7 +212,7 @@ local function preview(request)
   end
 
   colors.install(stage, plan, active, selection, regular, checkCel, storeImage)
-  structure.install(stage, plan, paintCel, checkLayer, checkRaster, active)
+  structure.install(stage, plan, paintCel, checkLayer, checkRaster, active, selection)
 
   -- Trusted code has the native API. The environment separates request
   -- variables only. Direct native writes can bypass staging and Undo.

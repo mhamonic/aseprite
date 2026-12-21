@@ -3,6 +3,7 @@
 local structure = {}
 local animation = require "animation"
 local tween = require "tween"
+local tiles = require "tiles"
 
 -- Frame, group and global color edits can affect otherwise untargeted cels.
 -- Compare a structural snapshot locally, including pixel writes that
@@ -34,6 +35,7 @@ function structure.validate(plan)
       check(layer.id, layer.name, layer.isEditable, layer.isVisible, layer.isContinuous,
             layer.opacity, layer.blendMode, layer.isBackground, layer.isReference,
             layer.data, layer.color.rgbaPixel)
+      if plan.tilemaps and layer.isTilemap then check(layer.tileset) end
       if layer.isGroup then layers(layer) end
     end
   end
@@ -41,15 +43,20 @@ function structure.validate(plan)
   -- Native empty frames fill a background layer with the current color.
   if plan.addsFrame and sprite.backgroundLayer then check(app.bgColor) end
   layers(sprite)
-  if indexedPalette then
+  -- Map pixels are references. Direct writes to their tile artwork can
+  -- change a preview without changing the map bytes or Undo history.
+  if indexedPalette or plan.tilemaps then
     local sets = sprite.tilesets
     check(#sets)
     for i=1,#sets do
       local set = sets[i]
-      check(set, #set)
-      for j=0,#set-1 do
-        local image = set:tile(j).image
-        check(image.id, image.spec, image.bytes)
+      check(set)
+      if set then
+        check(#set, set.grid.tileSize, set.grid.origin)
+        for j=0,#set-1 do
+          local image = set:tile(j).image
+          check(image.id, image.spec, image.bytes)
+        end
       end
     end
   end
@@ -153,12 +160,13 @@ function structure.replay(plan, sprite)
     end
   end
   map(plan.sprite, sprite)
-  -- Resolve tween sources before any queued frame moves or insertions.
+  if plan.tilemaps and sprite ~= plan.sprite then tiles.restore(plan.sprite, sprite, targets) end
+  -- Resolve existing cels before any queued frame moves or insertions.
   -- The same frame number can point to a different key after such edits.
   local sources = {}
-  if plan.tweens then
-    for _,ref in ipairs(plan.tweens) do
-      assert(not plan.images[ref.image], "Cannot edit a tween source in the same run")
+  if plan.celSources then
+    for _,ref in ipairs(plan.celSources) do
+      assert(not ref.image or not plan.images[ref.image], "Cannot edit a tween source in the same run")
       sources[ref] = targets[ref.layer]:cel(ref.frame)
     end
   end
@@ -180,7 +188,7 @@ function structure.replay(plan, sprite)
   end
 end
 
-function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
+function structure.install(stage, plan, paint, checkLayer, checkRaster, running, selection)
   local source, handles = plan.sprite, {}
   local function queue(step)
     assert(running(), "Preview finished")
@@ -192,6 +200,7 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
   end
 
   local function key(layer)
+    assert(running(), "Preview finished")
     if handles[layer] then return layer end
     checkLayer(source, layer)
     return layer.id
@@ -202,12 +211,23 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
     return key(parent)
   end
 
-  local function newLayer(group, name, parent, index)
+  local function newLayer(group, name, parent, index, grid)
     assert(type(name) == "string" and not name:find("%z"), "Expected a layer name")
     local handle, dest = {}, parentKey(parent)
     handles[handle] = true
     queue(function(sprite, targets)
-      local layer = group and sprite:newGroup() or sprite:newLayer()
+      local layer
+      if grid then
+        local count = #sprite.layers
+        assert(app.sprite == sprite and app.command.NewLayer{
+          tilemap=true, name=name, gridBounds=grid, top=true, ask=false
+        }, "Could not create tilemap")
+        layer = sprite.layers[count+1]
+        assert(layer and layer.isTilemap and layer.tileset.grid.tileSize == grid.size,
+               "Unexpected tilemap grid")
+      else
+        layer = group and sprite:newGroup() or sprite:newLayer()
+      end
       targets[handle] = layer
       layer.name = name
       place(sprite, layer, targets[dest], index)
@@ -258,7 +278,9 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
     return plan.frames or #source.frames
   end
 
-  animation.install(stage, source, queue, function(index) return checkIndex(index, frameCount()) end)
+  local function frame(index) return checkIndex(index, frameCount()) end
+  animation.install(stage, source, queue, frame)
+  tiles.install(stage, plan, queue, key, selection, frame, newLayer)
 
   local function timeline(step)
     -- All layers must be editable. Check once in the snapshot traversal
@@ -325,8 +347,8 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
     local poses, ms = tween.prepare(stage,cel,options,frameCount())
     if ms then stage.duration(first,ms) end
     local ref = {layer=dest,frame=first,image=cel.image.id,position=cel.position}
-    plan.tweens = plan.tweens or {}
-    table.insert(plan.tweens,ref)
+    plan.celSources = plan.celSources or {}
+    table.insert(plan.celSources,ref)
     timeline(function(sprite, targets, _, sources)
       local layer = targets[dest]
       local original = sources[ref]

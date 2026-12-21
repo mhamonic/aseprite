@@ -40,6 +40,27 @@ function masks.validate(plan)
   end
 end
 
+-- Feed every pixel in the area in row order. Reserve the extent with
+-- two points outside the crop so adding spans never grows the bitmap.
+function masks.builder(area)
+  local right = area.x+area.width
+  local mask = Selection(area.x-1,area.y-1,1,1)
+  mask:add(right,area.y+area.height,1,1)
+  local left
+  local function record(x,y,hit)
+    if hit and not left then left = x end
+    if left and (not hit or x == right-1) then
+      mask:add(left,y,x-left+(hit and 1 or 0),1)
+      left = nil
+    end
+  end
+  local function finish()
+    mask:intersect(area)
+    return mask
+  end
+  return record, finish
+end
+
 local function fromCel(plan, cel, exact)
   local matches = colors.pixelTest(plan,cel,exact)
   local image, pos = cel.image, cel.position
@@ -52,24 +73,12 @@ local function fromCel(plan, cel, exact)
   }
   local area = cel.bounds & plan.canvas
   if area.isEmpty then return Selection() end
-  -- Reserve the extent with two points just outside the crop. Adding
-  -- horizontal spans then needs no bitmap reallocations as rows grow.
-  local x0, y0 = area.x, area.y
-  local x1, y1 = x0+area.width, y0+area.height
-  local mask = Selection(x0-1,y0-1,1,1)
-  mask:add(x1,y1,1,1)
-  local left
-  for pixel in image:pixels(Rectangle(x0-pos.x,y0-pos.y,area.width,area.height)) do
-    local x = pixel.x+pos.x
-    local hit = matches(pixel())
-    if hit and not left then left = x end
-    if left and (not hit or x == x1-1) then
-      mask:add(left,pixel.y+pos.y,x-left+(hit and 1 or 0),1)
-      left = nil
-    end
+  local record, finish = masks.builder(area)
+  local rect = Rectangle(area.x-pos.x,area.y-pos.y,area.width,area.height)
+  for pixel in image:pixels(rect) do
+    record(pixel.x+pos.x,pixel.y+pos.y,matches(pixel()))
   end
-  mask:intersect(area)
-  return mask
+  return finish()
 end
 
 local function count(mask, other)

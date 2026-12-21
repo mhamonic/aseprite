@@ -2,7 +2,7 @@
   "name": "agent-control",
   "displayName": "Agent Control",
   "description": "Run trusted local Lua, review artwork, selections, palettes and animations, and apply edits in one Undo step.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "publisher": "mhamonic",
   "categories": ["Scripts"],
   "contributes": {

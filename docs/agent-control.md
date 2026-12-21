@@ -235,6 +235,8 @@ of program text.
   [color helpers](#analyze-and-edit-colors). Use one image edit per cel.
 * [Selection helpers](#select-and-mask-pixels) can limit drawings and
   color edits to a temporary mask or stage a new document selection.
+* [Transform artwork](#transform-artwork) with `stage.transform(cel, options)`
+  to move, flip, resize, rotate or duplicate pixels in one call.
 
 Staging requires editable layers and ancestors. Programs can read other
 data, such as a layer's custom properties. If inputs outside the staged edits
@@ -256,6 +258,65 @@ for pixel in copy:pixels() do
 end
 stage.image(cel, copy)
 return changed .. " matching pixels"
+```
+
+## Transform artwork
+
+With extension 0.10.0 or later, pass a Lua table or the request's JSON
+`args` directly to `stage.transform`. For example, apply the
+[mint potion](examples/mint-potion.lua) to a blank **64×36 RGB sprite**
+with no selection. The artwork fits on the left. Preview a smaller,
+mirrored copy tilted 18 degrees on the right.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","render":true,"view":"compare","args":{"copy":true,"flip":"x","scale":0.8,"rotate":18,"dx":31,"dy":3,"select":true},"program":"return stage.transform(app.cel,args) .. \" pixels copied\""}'
+```
+
+Click **Mask** to inspect the 325 pixels that will be selected. **Apply**
+commits both the artwork and the new selection in one Undo step.
+
+| Option | Effect |
+| --- | --- |
+| `flip` | `"x"` mirrors left to right, `"y"` mirrors top to bottom, `"both"` does both. |
+| `scale` | Positive multiplier, rounded to the nearest whole pixel per dimension, minimum 1. |
+| `width`, `height` | Positive integer dimensions before rotation. Omitted dimensions stay unchanged. Use these or `scale`. |
+| `rotate` | Clockwise degrees. Negative angles turn counterclockwise. Quarter-turns are exact. |
+| `anchor` | Align the output box to the original `"topLeft"` (default) or `"center"`. Half-pixel offsets round toward the top left. |
+| `dx`, `dy` | Integer offset after alignment. Positive values move right and down. |
+| `copy` | Set to `true` to keep the source when placing the result. The default moves it. |
+| `clip` | Set to `true` to allow partial cropping at the canvas edge. By default the output box must fit. |
+| `select` | Set to `true` to select the pixels placed. By default the existing selection stays put. |
+
+Use a regular editable, unlinked raster cel. The active, staged or temporary
+mask **selects the source**. The destination can extend beyond it. The
+on-canvas mask bounds define the transform box, including empty margins.
+Without a selection, the box fits the nontransparent artwork on the canvas.
+Off-canvas pixels stay intact.
+
+The extension flips, resizes and rotates in that order, sampling the
+original pixels once with nearest-neighbor interpolation. Arbitrary
+rotations and reductions can lose fine detail. Transparent gaps leave the
+destination alone. Other source pixels replace whatever they land on,
+including alpha. Copies that overlap the original can overwrite it.
+Clipping or resizing that would discard all source artwork is rejected.
+
+The return value counts pixels placed, including matches with existing
+pixels. An empty source returns zero. Each changed cel counts once toward
+`changes`. Use one image edit per cel. The optional `select` uses the
+run's one selection change, so omit it inside `stage.withMask` or when
+staging a separate selection.
+
+For a multi-frame example, start with the same potion on several
+unlinked frames and select the left 32×32 square. Pass
+`{"flip":"x","copy":true,"dx":32}` as `args`. The same program mirrors
+the selected pixels into the right half of every cel.
+
+```lua
+local n=0
+for _,cel in ipairs(sprite.cels) do
+  n=n+stage.transform(cel,args)
+end
+return n.." copied"
 ```
 
 ## Select and mask pixels
@@ -302,7 +363,8 @@ check the canvas, original selection position and pixels, and any cel
 used to build a mask.
 
 The mask affects subsequent `stage.draw`, `stage.newCel` drawing callbacks,
-`stage.histogram`, `stage.replace` and `stage.remap` calls. Whole-image
+`stage.histogram`, `stage.replace`, `stage.remap` and the source of
+`stage.transform`. Whole-image
 replacements and palette changes keep their full scope. Native reads of
 `sprite.selection` still see the live selection until Apply.
 

@@ -6,6 +6,7 @@ local feedback = require "feedback"
 local draw = require "drawing"
 local colors = require "colors"
 local masks = require "masks"
+local transform = require "transform"
 local structure = require "structure"
 
 -- Aseprite builds can round fractional values in math.tointeger().
@@ -198,6 +199,15 @@ local function preview(request)
     local replacement, position = paintCel(cel, paint)
     checkCel(cel)
     storeCopy(cel, replacement, position)
+  end
+
+  function stage.transform(cel, options)
+    checkCel(cel)
+    local n, image, pos = transform(stage,cel,options)
+    if image and (pos ~= cel.position or not image:isEqual(cel.image)) then
+      storeImage(cel,image,pos)
+    end
+    return n
   end
 
   colors.install(stage, plan, active, selection, regular, checkCel, storeImage)

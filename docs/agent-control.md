@@ -22,6 +22,60 @@ native API can change the document during preview and bypass Undo.
 Programs run synchronously on the UI thread. A long loop can block the
 editor, and the client timeout cannot interrupt a running program.
 
+## Use Codex or Claude Code
+
+Open this checkout in a trusted project with an Agent Control enabled
+[build](#start-a-session). Start a new conversation and try one of these
+prompts. The two clients share [one skill](../.agents/skills/aseprite-control/SKILL.md).
+
+| Client | Example prompt |
+| --- | --- |
+| Codex | `$aseprite-control Open tests/sprites/point2frames.aseprite and check the loop. Report the seam without editing.` |
+| Claude Code | `/aseprite-control Start a new 32x32 canvas. Draw a red button and show a preview. Leave it unapplied.` |
+
+Use the skill directly for routine work. It can launch Aseprite or use
+an [open session](#connect-to-an-open-editor). A new file launch cannot
+see unsaved changes in another window. The skill uses `ASEPRITE` when
+set, then this checkout's `build/agent-gui/bin` executable, then PATH.
+There is no additional server or model dependency.
+
+For a self-contained assignment, explicitly ask to delegate to
+`aseprite-operator`. Include the input file or private session path,
+desired result and whether to preview, apply or export. For example,
+“Use aseprite-operator to preview a 600 ms Walk cycle in hero.aseprite.
+Report the timing and any jumps. Leave it pending.” Give one agent
+exclusive use of a session. Two concurrent runs would replace each
+other's previews. The [Codex role](../.codex/agents/aseprite-operator.toml)
+and [Claude Code agent](../.claude/agents/aseprite-operator.md) use the
+same skill and leave model selection to the client.
+
+The skill loads only the requested part of this guide. To see the same
+instructions offline, try `python3 .agents/skills/aseprite-control/scripts/ase.py --guide tween`.
+For repeated edits use [saved programs](#reuse-a-saved-program).
+
+### Use the skill from a game project
+
+The project entries work in this checkout. To make them available across
+projects on macOS or Linux, link them once from the repository root.
+Skip any entries you already have. Keep the checkout in place and only
+use a trusted branch because these links follow changes to its code.
+
+```sh
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+for home in "$codex_home" "$HOME/.claude"; do
+  mkdir -p "$home/skills" "$home/agents"
+  ln -s "$PWD/.agents/skills/aseprite-control" "$home/skills/"
+done
+ln -s "$PWD/.codex/agents/aseprite-operator.toml" "$codex_home/agents/"
+ln -s "$PWD/.claude/agents/aseprite-operator.md" "$HOME/.claude/agents/"
+```
+
+Start a fresh session in the game project. To remove the personal
+install, unlink just those four links. The repository's Claude Code skill
+is itself a relative symlink. On systems where Git checks out symlinks
+as text, link the canonical `.agents/skills/aseprite-control` directory
+into the Claude Code skills folder using the platform's directory links.
+
 ## Start a session
 
 Use a scripting-enabled GUI [build](../INSTALL.md) of this branch.
@@ -31,8 +85,8 @@ existing compatible installation, zip the contents of
 at the archive root, name it `agent-control.aseprite-extension` and
 add it under **Edit → Preferences → Extensions**.
 
-The client uses Python 3.8+ and its standard library. Run it from the
-repository root. Both startup methods open a visible panel and use a
+The client uses Python 3.8+ and its standard library. Examples use paths
+relative to the repository root. Both startup methods open a visible panel and use a
 fresh local directory with no network port. Aseprite may ask for file
 access to exchange requests and responses.
 
@@ -55,6 +109,12 @@ on later calls. The directory is private and temporary. A launch timeout
 start and leaves the editor open. Ordinary launches keep their usual
 behavior.
 
+For fresh artwork, use `python3 misc/agent-control.py --new 32x32`.
+This launches a new editor with an untitled RGB canvas. The first
+`run` can draw on the empty cel. Use dimensions of 1–65,535 pixels
+per side and at most 33,554,432 pixels total. Apply leaves the sprite
+open for saving in Aseprite.
+
 ### Connect to an open editor
 
 Open a sprite, choose **File → Agent Control…** and click **Start**.
@@ -70,7 +130,7 @@ export ASEPRITE_AGENT_DIR='/paste/the/session/path/here'
 With a sprite open, try a read-only request.
 
 ```sh
-python3 misc/agent-control.py '{"op":"run","program":"return tostring(#sprite.cels) .. \" cels\""}'
+python3 misc/agent-control.py '{"op":"inspect","checks":["structure"],"limit":0}'
 ```
 
 Each call accepts one JSON object as an argument or on standard input.
@@ -1348,7 +1408,8 @@ build/agent-bench-env/bin/python misc/agent-control-benchmark.py --encoding o200
 ## Test
 
 Run `python3 tests/agent_control_client.py` to test the local program
-library. With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
+library, canvas launcher and skill entry points.
+With `ASEPRITE` set to the absolute path of a scripting-enabled executable,
 run `cd tests && bash run-tests.sh agent_control`. The test exercises
 the live Lua API, preview validation, the file exchange, frame rendering,
 PNG cleanup and Undo/Redo. It compares the proposed frame with the

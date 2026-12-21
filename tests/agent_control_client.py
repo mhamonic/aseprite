@@ -1,4 +1,4 @@
-"""Local script library tests. No editor session required."""
+"""Client and skill tests. No editor session required."""
 
 import json
 import os
@@ -12,6 +12,52 @@ from unittest.mock import patch
 
 
 CLIENT = Path(__file__).resolve().parents[1] / "misc" / "agent-control.py"
+SKILL = CLIENT.parents[1] / ".agents" / "skills" / "aseprite-control"
+
+
+class AgentWorkflow(unittest.TestCase):
+    def test_guides_resolve(self):
+        entry = runpy.run_path(str(SKILL / "scripts" / "ase.py"))
+        for key in entry["TOPICS"]:
+            with self.subTest(key=key):
+                self.assertTrue(entry["guide"](key))
+        with self.assertRaises(SystemExit):
+            entry["guide"]("missing")
+
+    def test_topic_from_both_clients(self):
+        claude = CLIENT.parents[1] / ".claude" / "skills" / SKILL.name
+        if claude.is_file():  # Git with core.symlinks=false stores the link as text.
+            claude = claude.parent / claude.read_text().strip()
+        with tempfile.TemporaryDirectory() as cwd:
+            for folder in (SKILL, claude):
+                self.assertTrue((folder / "SKILL.md").samefile(SKILL / "SKILL.md"))
+                entry = folder / "scripts" / "ase.py"
+                result = subprocess.check_output(
+                    [sys.executable, str(entry), "--guide", "retime"], cwd=cwd, text=True)
+                self.assertIn("stage.retime(args)", result)
+                self.assertNotIn("stage.tween", result)
+
+    def test_blank_canvas(self):
+        client = runpy.run_path(str(CLIENT))
+        with patch("subprocess.Popen") as start:
+            for size in ("", "1", "0x20", "20x-5", "32.5x20", "99999x1", "20000x20000"):
+                with self.assertRaises(ValueError):
+                    client["launch"](None, 1, size)
+            with self.assertRaises(ValueError):
+                client["launch"]("existing.aseprite", 1, "32x32")
+            start.assert_not_called()
+
+            def started(command, **kwargs):
+                directory = Path(kwargs["env"]["ASEPRITE_AGENT_LAUNCH"])
+                (directory / "start").rename(directory / "ready")
+
+            start.side_effect = started
+            directory = client["launch"](None, 1, "32x16")
+            directory.rmdir()
+            args = start.call_args.args[0]
+            self.assertIn("width=32", args)
+            self.assertIn("height=16", args)
+            self.assertTrue(Path(args[args.index("--script") + 1]).is_file())
 
 
 class Scripts(unittest.TestCase):

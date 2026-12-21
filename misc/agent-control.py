@@ -82,9 +82,23 @@ def manage_scripts(args):
     return {"ok": True, "removed": args.remove_script}
 
 
-def launch(sprite, timeout):
+def launch(sprite, timeout, size=None):
     command = [os.getenv("ASEPRITE", "aseprite")]
-    if sprite:
+    if size is not None:
+        if sprite is not None:
+            raise ValueError("Choose a new canvas or an existing sprite")
+        match = re.fullmatch(r"([1-9][0-9]{0,4})[xX]([1-9][0-9]{0,4})", size)
+        if not match:
+            raise ValueError("Expected a positive canvas size such as 32x32")
+        w, h = map(int, match.groups())
+        if max(w, h) > 65535 or w*h > 33554432:
+            raise ValueError("New canvas exceeds 65535 per side or 33554432 pixels")
+        script = Path(__file__).resolve().with_name("agent-control-new.lua")
+        if not script.is_file():
+            raise ValueError(f"Missing canvas startup script: {script}")
+        command.extend(["--script-param", f"width={w}", "--script-param", f"height={h}",
+                        "--script", str(script)])
+    elif sprite:
         path = Path(sprite).resolve()
         if not path.is_file():
             raise ValueError(f"Sprite file not found: {sprite}")
@@ -156,6 +170,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--launch", action="store_true",
                       help="start trusted Lua in a new Aseprite GUI and print the session path")
+    mode.add_argument("--new", metavar="WxH", help="launch with a new untitled RGB canvas")
     mode.add_argument("--session", type=Path, default=os.getenv("ASEPRITE_AGENT_DIR") or None,
                       help="session directory copied from Aseprite")
     mode.add_argument("--save-script", metavar="NAME", help="save trusted Lua from a file or stdin")
@@ -168,9 +183,9 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive number of seconds")
-    if args.launch:
+    if args.launch or args.new is not None:
         try:
-            print(launch(args.request, args.timeout))
+            print(launch(args.request, args.timeout, args.new))
             return 0
         except (ValueError, OSError, RuntimeError) as error:
             print(f"Launch failed: {error}", file=sys.stderr)

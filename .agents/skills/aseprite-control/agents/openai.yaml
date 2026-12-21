@@ -1,0 +1,4 @@
+interface:
+  display_name: "Aseprite Control"
+  short_description: "Inspect, edit, animate and export in Aseprite"
+  default_prompt: "Use $aseprite-control to check the active animation for loop jumps and preview a fix."

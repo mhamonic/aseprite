@@ -87,6 +87,14 @@ local function pixel(frame, y, applied)
   return y+12
 end
 
+if app.params.color_helpers == "true" then
+  frames.program = [[for _,cel in ipairs(sprite.cels) do
+  local _,best=stage.histogram(cel)
+  stage.replace(cel,best,args.to)
+end
+return "Recolored "..#sprite.cels]]
+end
+
 function frames.setup(size)
   local sprite = Sprite(8, 8, ColorMode.INDEXED)
   for i=1,size do

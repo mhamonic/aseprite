@@ -2,6 +2,7 @@
 -- positions, frame palettes and transparency match the editor.
 local structure = require "structure"
 local animation = require "animation"
+local colors = require "colors"
 local render = {}
 
 local function composite(sprite, frame, area)
@@ -12,12 +13,12 @@ local function composite(sprite, frame, area)
 end
 
 local function affectsFrame(plan, frame)
-  if plan.steps then return true end
+  if plan.steps or plan.paletteEdits then return true end
   for _, edit in ipairs(plan.fields) do
     if edit.key ~= "name" then return true end
   end
   for _, edit in pairs(plan.images) do
-    if edit.frame == frame then return true end
+    if edit.allLinks or edit.frame == frame then return true end
   end
   return false
 end
@@ -59,15 +60,17 @@ local function proposed(sprite, plan, frame, inspect)
   end
 
   local ok, image = pcall(function()
+    colors.apply(plan, copy)
     for _, edit in ipairs(plan.fields) do
       if edit.key ~= "name" then target(edit.layer)[edit.key] = edit.after end
     end
     for _, edit in pairs(plan.images) do
-      if not frame or plan.steps or edit.frame == frame then
+      if not frame or plan.steps or plan.shrunkSize or edit.allLinks or edit.frame == frame then
         edit.write(target(edit.layer):cel(edit.frame))
       end
     end
     if plan.steps then structure.replay(plan, copy) end
+    colors.checkIndices(plan, copy)
     if inspect then return inspect(copy) end
   end)
   -- Sprite(sprite) activates a temporary document. Close it even when
@@ -85,15 +88,20 @@ function render.check(plan)
   proposed(plan.sprite, plan)
 end
 
-function render.frame(sprite, plan, frame, region)
+function render.frame(sprite, plan, frame, options)
   frame = math.tointeger(frame or app.frame.frameNumber)
   local count = #sprite.frames
   local proposedCount = plan and plan.frames or count
   local slots = math.max(count, proposedCount)
   assert(frame <= slots, "Frame number is out of range")
-  local live = composite(sprite, frame, region)
+  local palette = options.mode == "palette"
+  local function captureFrame(target)
+    if palette then return colors.capture(target,frame) end
+    return composite(target,frame,options.region)
+  end
+  local live = captureFrame(sprite)
   local ms = duration(sprite, frame)
-  local view = { live=live, frame=frame, frame_count=slots, duration_ms=ms, region=region }
+  local view = { live=live, frame=frame, frame_count=slots, duration_ms=ms, region=options.region }
   if count ~= proposedCount then
     view.live_frame_count, view.preview_frame_count = count, proposedCount
   end
@@ -103,10 +111,11 @@ function render.frame(sprite, plan, frame, region)
       view.preview = proposed(sprite, plan, frame, function(copy)
         view.duration_ms = duration(copy, frame)
         if view.duration_ms ~= ms then view.live_duration_ms = ms end
-        return composite(copy, frame, region)
+        return captureFrame(copy)
       end)
     end
   end
+  if palette then colors.grids(view,plan ~= nil) end
   return view
 end
 

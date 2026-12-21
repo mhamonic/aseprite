@@ -198,6 +198,21 @@ panel.buttons.Review.onclick()
 assert(panel.labels.Preview and panel.image.width == 4 and #fs.listFiles(folder) == 0)
 panel.buttons.discard.onclick()
 
+-- Palette review is local even when palette changes don't affect RGB
+-- artwork. Preserve the chosen view as we navigate across frames.
+request("stage.palette(sprite.palettes[1],{[1]=Color(227,80,104)})")
+panel.data.frame = 1
+panel.buttons.Palette.onclick()
+assert(panel.labels["Live palette"] and panel.labels["Preview palette"])
+assert(panel.data.details:find("1 swatch changed") and #fs.listFiles(folder)==0)
+panel.buttons.next.onclick()
+assert(panel.labels["Preview palette"] and panel.data.frame == 2)
+panel.buttons.Review.onclick()
+assert(panel.labels.Preview and panel.data.details:find("0 pixels changed"))
+panel.buttons.discard.onclick()
+panel.buttons.Palette.onclick()
+assert(panel.labels["Live palette"] and not panel.labels["Preview palette"])
+
 -- Automatic playback in the same run doesn't export frames. Zero
 -- repeats loops until another request replaces the pending preview.
 request("stage.newTag('Back',1,2,{aniDir=AniDir.REVERSE})", "tag", 1)

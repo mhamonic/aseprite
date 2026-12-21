@@ -3,7 +3,8 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can review frames and play staged animations in Aseprite.
+ID. You can review frames, [compare palettes](#analyze-and-edit-colors)
+and play staged animations in Aseprite.
 For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
 
 **Only run trusted code.** Anyone who can write to the session directory
@@ -135,7 +136,7 @@ python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","frame":2,"max
   `live_frame_count` and `preview_frame_count`. Review compares the
   same frame number on each side. A missing frame appears transparent
   and the panel labels it **no frame**.
-* A live render returns `image`. A staged render returns `preview_image`
+* A live canvas render returns `image`. A staged canvas render returns `preview_image`
   and `pixels_changed`, the number of pixels whose composited RGBA value
   differs at full resolution on that frame. Renaming a layer, editing a
   hidden cel or changing another frame can leave the count at zero.
@@ -187,8 +188,9 @@ python3 misc/agent-control.py '{"op":"render","region":{"x":16,"y":8,"width":32,
 | `"stats"` | Counts of `added`, `removed` and `modified` pixels, plus the smallest `changed_bounds` rectangle when pixels differ. |
 | `"compare"` | Two equal panels separated by one gray pixel. `max_size` limits the combined PNG and must be at least 3. |
 | `"diff"` | Green for added pixels, pink for removed pixels, amber for modified pixels. White indicates multiple change types mapped to one output pixel. |
+| `"palette"` | A grid of the frame's swatches. With a preview ID, compare live and staged palettes side by side. |
 
-Comparison views and `"region":"changes"` require a preview. Added and
+`"stats"`, `"compare"`, `"diff"` and `"region":"changes"` require a preview. Added and
 removed pixels cross the boundary between transparent and visible.
 Changes in color or opacity of visible pixels count as modified.
 
@@ -227,12 +229,15 @@ of program text.
   existing, unlinked raster cel. Put all strokes for one cel in the same
   callback. Use either `stage.draw` or `stage.image` for that cel. Each
   changed cel counts once.
+* For color analysis, swatch edits and pixel replacement, see the
+  [color helpers](#analyze-and-edit-colors). Use one image edit per cel.
 
 Staging requires editable layers and ancestors. Programs can read other
-data, such as a palette or selection. If inputs outside the staged edits
+data, such as a layer's custom properties. If inputs outside the staged edits
 change, run a fresh preview.
 
-For example, this program replaces a color in the active cel. Pass
+For example, this program replaces a color in the entire active cel,
+including off-canvas pixels and pixels outside a selection. Pass
 `from` and `to` as native pixel integers in `args`.
 
 ```lua
@@ -248,6 +253,86 @@ end
 stage.image(cel, copy)
 return changed .. " matching pixels"
 ```
+
+## Analyze and edit colors
+
+With extension 0.8.0 or later, keep the histogram in Aseprite and return
+just the result. This program replaces the most common nontransparent
+pixel in the active cel. Pass a native pixel integer in `args.to`.
+
+```lua
+local _, best, total = stage.histogram(app.cel)
+if not best then return "No opaque or translucent pixels" end
+local n = stage.replace(app.cel, best, args.to)
+return n .. " replacements among " .. total .. " pixels"
+```
+
+| Call | Return value |
+| --- | --- |
+| `stage.histogram(target)` | Sparse table of counts by pixel value, most frequent value and total counted. Ties favor the lowest value. An empty histogram has no winner (`nil`). |
+| `stage.replace(target, from, to)` | Number of pixels changed by an exact match, including alpha. |
+| `stage.remap(target, map)` | Number changed by a simultaneous mapping. Swaps and rotations read the original pixels once. |
+| `stage.palette(palette, patch)` | Number of swatches edited, added or removed. Each edited palette counts as one change in the reply. |
+
+For the first three calls, pass a regular raster cel or `sprite`. The
+sprite includes hidden layers and skips backgrounds, references and
+tilemaps. Work is limited to existing pixels on the canvas. An active
+selection excludes pixels outside it and in its holes. Locked layers can be counted.
+Changing pixels requires editable layers. Use `sprite` to change linked
+cels together. Counts include each frame that shows a linked image, but
+the edit preserves the links and counts once toward `changes`.
+
+Use `app.pixelColor.rgba(r,g,b,a)`, `app.pixelColor.graya(value,a)` or
+zero-based indices according to the sprite mode. The histogram ignores
+zero alpha and the transparent index, using each frame's palette. It
+counts stored pixels before opacity and blending. Replacement can target
+transparent pixels explicitly. In JSON maps, use decimal strings as
+keys. For example, swap indices 1 and 2 across an indexed sprite.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","args":{"map":{"1":2,"2":1}},"program":"return stage.remap(sprite,args.map) .. \" pixels\""}'
+```
+
+**Edit swatches** to recolor indexed art while keeping its pixel indices.
+On RGB and grayscale sprites, a palette edit leaves the pixels unchanged.
+Use a palette from `sprite.palettes` (starting at 1). Its `frameNumber`
+is the first frame using it. A patch maps zero-based swatch indices to
+`Color` objects or packed RGBA integers in **all** modes. Palette edits
+affect every frame sharing the palette, regardless of the selection.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","render":true,"frame":1,"view":"palette","program":"local p=sprite.palettes[1] return \"Swatches changed = \" .. stage.palette(p,{[1]=Color(255,120,64)})"}'
+```
+
+Click **Palette** to inspect the frame's swatches, including unused
+colors. Use the arrows to change frames and **Review** to return to the
+art. The same `"view":"palette"` works on a live render. It reports
+`palette_size` and `palette_columns`, ordered from index 0 across each row.
+A comparison reports `swatches_changed` and, if resized, `live_palette_size`.
+It needs `max_size` of at least 3 if supplied. Omit `region` and `padding`.
+
+To resize or reorder, pass a detached `Palette` as the patch. For example,
+on a single-palette indexed sprite with only on-canvas regular raster
+cels, no selection and two opaque colors at 1 and 2, swap their positions
+and preserve the artwork in one Undo step.
+
+```lua
+local p = sprite.palettes[1]
+local copy = Palette(p)
+copy:setColor(1, p:getColor(2))
+copy:setColor(2, p:getColor(1))
+stage.palette(p, copy)
+return stage.remap(sprite, {[1]=2, [2]=1}) .. " indices updated"
+```
+
+Stage each palette once. Indexed palettes must retain the transparent
+index and have 1–256 colors. You can remap pixels and resize in either
+order. Shrinking checks the final indices, including hidden and off-canvas
+pixels. Every tile, even an unused one, must fit the smallest resized
+palette when shrinking. Indexed palette changes require all layers to be
+editable. Review and Apply recheck palette contents, frame assignments
+and transparency for indexed pixel edits. Sprite-wide remaps and indexed
+palette edits also check the document snapshot and Undo count.
 
 ## Edit layers, frames and cels
 
@@ -268,8 +353,8 @@ end
 return "Added a moving dot in frames " .. (#sprite.frames+1) .. " to " .. (#sprite.frames+4)
 ```
 
-Native reads still see the original sprite. Edits to existing objects
-with `stage.layer`, `stage.image` and `stage.draw` run first. The structural
+Native reads still see the original sprite. Palette edits run first,
+followed by layer property changes and existing image edits. The structural
 calls below then run in program order. Each uses the frame numbers and
 layer positions left by the previous call. Indices start at 1. Each
 structural call counts once, excluding moves that change nothing.
@@ -486,6 +571,15 @@ preview ID after executing the real calls.
 In these examples Lua first uses fewer tokens than batching at 6 layers
 and 9 frames. A dedicated operation costs the fewest tokens when one
 exists. The crossover depends on the program, data and tokenizer.
+
+With `--color-helpers`, the frame program uses `stage.histogram` and
+`stage.replace`. It takes **141 tokens** for the same preview and Apply
+at each size shown, down 39% from 231. It first beats batching at three
+frames (153 tokens). The layer task and both named interfaces stay the same.
+
+```sh
+build/agent-bench-env/bin/python misc/agent-control-benchmark.py --color-helpers --sizes 1 2 3 8 32 128
+```
 
 Use `--rates INPUT OUTPUT` for prices per million tokens. Each reply counts
 once as model input and each request once as model output. The example

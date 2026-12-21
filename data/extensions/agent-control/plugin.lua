@@ -41,10 +41,11 @@ local function paint(gc, view)
   elseif view.preview then
     local added = view.live_frame_count and view.frame > view.live_frame_count
     local removed = view.preview_frame_count and view.frame > view.preview_frame_count
-    draw(view.live, 0, width // 2, added and "Live (no frame)" or "Live")
-    draw(view.preview, width // 2, width // 2, removed and "Preview (no frame)" or "Preview")
+    local suffix = view.palette_size and " palette" or ""
+    draw(view.live, 0, width // 2, added and "Live (no frame)" or "Live" .. suffix)
+    draw(view.preview, width // 2, width // 2, removed and "Preview (no frame)" or "Preview" .. suffix)
   else
-    draw(view.live, 0, width, "Live")
+    draw(view.live, 0, width, view.palette_size and "Live palette" or "Live")
   end
 end
 
@@ -63,7 +64,10 @@ local function openPanel(directory, marker)
     local details = ""
     if view then
       details = "of " .. view.frame_count
-      if view.live then
+      if view.palette_size then
+        local before = view.live_palette_size and view.live_palette_size .. " -> " or ""
+        details = details .. "    " .. before .. view.palette_size .. " colors"
+      elseif view.live then
         details = details .. "    " .. view.live.width .. " x " .. view.live.height
         if view.region then
           details = details .. string.format(" at (%d,%d)", view.region.x, view.region.y)
@@ -73,7 +77,10 @@ local function openPanel(directory, marker)
         local before = view.live_duration_ms and view.live_duration_ms .. " -> " or ""
         details = details .. "    " .. before .. view.duration_ms .. " ms"
       end
-      if view.preview then
+      if view.swatches_changed then
+        details = details .. "    " .. view.swatches_changed ..
+                  (view.swatches_changed == 1 and " swatch changed" or " swatches changed")
+      elseif view.preview then
         details = details .. "    " .. view.pixels_changed ..
                   (view.pixels_changed == 1 and " pixel changed" or " pixels changed")
       end
@@ -148,9 +155,11 @@ local function openPanel(directory, marker)
 
   local function review(offset, focus)
     local frame = dialog.data.frame + offset
-    if offset ~= 0 and view then focus = view.focus end
+    if offset ~= 0 and view then focus = view.palette_size and "palette" or view.focus end
     local request = {op="render", frame=frame, preview_id=pending}
-    if focus then
+    if focus == "palette" then
+      request.view = "palette"
+    elseif focus then
       request.region, request.padding = "changes", 2
       -- Project even isolated differences into the visible canvas.
       if focus == "diff" then request.view, request.max_size = "diff", 124 end
@@ -210,6 +219,7 @@ local function openPanel(directory, marker)
         :newrow()
         :button{ id="focus", text="Zoom to changes", enabled=false, onclick=function() review(0,"image") end }
         :button{ id="highlight", text="Highlight changes", enabled=false, onclick=function() review(0,"diff") end }
+        :button{ text="Palette", onclick=function() review(0,"palette") end }
         :newrow()
         :button{ text="Play all", onclick=function() play() end }
         :button{ text="Play tag", onclick=function() play(dialog.data.frame) end }

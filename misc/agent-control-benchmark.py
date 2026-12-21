@@ -17,13 +17,15 @@ METHODS = ("lua", "batch", "dedicated")
 PREVIEW_ID = "74551a40-d6de-48da-bd34-74c4c824635c"
 
 
-def run_cases(sizes):
+def run_cases(sizes, color_helpers=False):
     executable = shutil.which(os.getenv("ASEPRITE", "aseprite"))
     if not executable:
         raise ValueError("Set ASEPRITE to a scripting-enabled Aseprite executable")
     command = [str(Path(executable).absolute()), "-b", "--script-param",
-               "sizes=" + ",".join(map(str, sizes)),
-               "--script", "scripts/agent_control_benchmark.lua"]
+               "sizes=" + ",".join(map(str, sizes))]
+    if color_helpers:
+        command.extend(["--script-param", "color_helpers=true"])
+    command.extend(["--script", "scripts/agent_control_benchmark.lua"])
     with tempfile.TemporaryDirectory() as profile:
         result = subprocess.run(command, cwd=TESTS, text=True, capture_output=True,
                                 env=dict(os.environ, ASEPRITE_USER_FOLDER=profile))
@@ -78,6 +80,8 @@ def main():
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 8, 32, 128],
                         help="numbers of layers or frames to test (1 to 512)")
     parser.add_argument("--encoding", default="o200k_base", help="tiktoken encoding")
+    parser.add_argument("--color-helpers", action="store_true",
+                        help="use stage.histogram and stage.replace for the Lua frame task")
     parser.add_argument("--rates", type=float, nargs=2, metavar=("INPUT", "OUTPUT"),
                         help="estimate costs at these prices per million tokens")
     parser.add_argument("--json", action="store_true",
@@ -94,7 +98,7 @@ def main():
         parser.error("The benchmark requires tiktoken. Install with python -m pip install tiktoken")
     try:
         encoding = tiktoken.get_encoding(args.encoding)
-        cases = run_cases(args.sizes)
+        cases = run_cases(args.sizes, args.color_helpers)
         for case in cases:
             case["measurements"] = {
                 method: measure(case["traces"][method], encoding, args.rates)

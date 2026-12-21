@@ -120,6 +120,10 @@ local function highlight(view, limit)
 end
 
 function feedback.prepare(view, options)
+  if options.mode == "palette" then
+    if view.preview then return compare(view, options.limit) end
+    return fit(view.live, options.limit)
+  end
   if view.preview then measure(view, options) end
   if options.mode == "stats" or (options.auto and view.pixels_changed == 0) then return nil end
   if options.mode == "compare" then return compare(view, options.limit) end

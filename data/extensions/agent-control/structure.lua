@@ -3,12 +3,13 @@
 local structure = {}
 local animation = require "animation"
 
--- A frame or group edit can affect many otherwise untargeted cels.
+-- Frame, group and global color edits can affect otherwise untargeted cels.
 -- Compare a structural snapshot locally, including pixel writes that
 -- bypass Undo. Keep only one copy of the bytes of each linked image.
 function structure.validate(plan)
-  if not plan.steps then return end
   local sprite = plan.sprite
+  local indexedPalette = plan.paletteEdits and sprite.colorMode == ColorMode.INDEXED
+  if not plan.steps and not indexedPalette and not plan.bulkRemap then return end
   local previous = plan.before
   local state, seen, i = {}, {}, 0
   local function check(...)
@@ -26,7 +27,9 @@ function structure.validate(plan)
     local children = parent.layers
     check(#children)
     for _,layer in ipairs(children) do
-      if plan.timeline then assert(layer.isEditable, "Layer or group is locked") end
+      if plan.timeline or indexedPalette then
+        assert(layer.isEditable, "Layer or group is locked")
+      end
       check(layer.id, layer.name, layer.isEditable, layer.isVisible, layer.isContinuous,
             layer.opacity, layer.blendMode, layer.isBackground, layer.isReference,
             layer.data, layer.color.rgbaPixel)
@@ -37,6 +40,18 @@ function structure.validate(plan)
   -- Native empty frames fill a background layer with the current color.
   if plan.addsFrame and sprite.backgroundLayer then check(app.bgColor) end
   layers(sprite)
+  if indexedPalette then
+    local sets = sprite.tilesets
+    check(#sets)
+    for i=1,#sets do
+      local set = sets[i]
+      check(set, #set)
+      for j=0,#set-1 do
+        local image = set:tile(j).image
+        check(image.id, image.spec, image.bytes)
+      end
+    end
+  end
   for _,frame in ipairs(sprite.frames) do check(frame.duration) end
   for _,tag in ipairs(sprite.tags) do
     check(tag, tag.name, tag.fromFrame.frameNumber, tag.toFrame.frameNumber,
@@ -48,7 +63,8 @@ function structure.validate(plan)
     local image = cel.image
     check(cel, cel.layer.id, cel.frameNumber, cel.position, cel.opacity, cel.zIndex,
           cel.data, cel.color.rgbaPixel, image.id, image.spec)
-    if not seen[image.id] then
+    -- Target images already have their own byte snapshot in the session.
+    if not plan.images[image.id] and not seen[image.id] then
       check(image.bytes)
       seen[image.id] = true
     end

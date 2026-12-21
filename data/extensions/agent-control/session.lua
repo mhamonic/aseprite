@@ -4,6 +4,7 @@
 local renderer = require "render"
 local feedback = require "feedback"
 local draw = require "drawing"
+local colors = require "colors"
 local structure = require "structure"
 
 -- Aseprite builds can round fractional values in math.tointeger().
@@ -16,13 +17,17 @@ local function renderOptions(request)
   local frame, limit, mode = request.frame, request.max_size, request.view
   assert(frame == nil or (isInteger(frame) and frame >= 1), "Frame number is out of range")
   assert(limit == nil or (isInteger(limit) and limit >= 1), "Expected a positive integer max_size")
-  assert(mode == nil or mode == "image" or mode == "stats" or mode == "compare" or mode == "diff",
-         "Unknown render view")
-  assert(mode ~= "compare" or not limit or limit >= 3, "Comparison requires max_size of at least 3")
+  assert(mode == nil or mode == "image" or mode == "stats" or mode == "compare" or
+         mode == "diff" or mode == "palette", "Unknown render view")
+  local pending = request.op == "run" or request.preview_id ~= nil
+  if mode == "compare" or (mode == "palette" and pending) then
+    assert(not limit or limit >= 3, "Comparison requires max_size of at least 3")
+  end
   local region, padding = request.region, request.padding
+  assert(mode ~= "palette" or region == nil, "Palette view has no canvas region")
   local auto = region == "changes"
-  if auto or (mode and mode ~= "image") then
-    assert(request.op == "run" or request.preview_id, "A preview is required for comparison")
+  if auto or (mode and mode ~= "image" and mode ~= "palette") then
+    assert(pending, "A preview is required for comparison")
   end
   assert(padding == nil or (auto and isInteger(padding) and padding >= 0),
          "Use nonnegative integer padding with region changes")
@@ -48,13 +53,17 @@ local function checkLayer(sprite, layer)
   end
 end
 
+local function regular(layer)
+  return not layer.isTilemap and not layer.isReference and not layer.isBackground
+end
+
 local function checkRaster(layer)
-  assert(not layer.isTilemap and not layer.isReference and not layer.isBackground,
-         "Expected a regular raster cel")
+  assert(regular(layer), "Expected a regular raster cel")
 end
 
 local function validate(plan)
   assert(app.sprite == plan.sprite, "Active sprite changed")
+  colors.validate(plan)
   structure.validate(plan)
   if plan.selection then
     local selection = plan.sprite.selection
@@ -70,21 +79,22 @@ local function validate(plan)
   end
 
   if not next(plan.images) then return end
-  -- Replacing a cel image also replaces all its links. Check for links
-  -- both when previewing and when applying, including newly added links.
+  -- Only a sprite-wide remap targets all links. The structural snapshot
+  -- guards their identities as well as newly added or removed links.
   local seen = {}
   for _, cel in ipairs(plan.sprite.cels) do
     local image = cel.image
     local edit = plan.images[image.id]
     if edit then
-      assert(not seen[image.id], "Linked cel images are unsupported")
-      seen[image.id] = true
+      assert(edit.allLinks or not seen[image.id], "Linked cel images are unsupported")
       checkLayer(plan.sprite, cel.layer)
       checkRaster(cel.layer)
-      assert(cel == edit.cel and cel.layer == edit.layer and
-             cel.frameNumber == edit.frame and cel.position == edit.position and
-             image.spec == edit.spec and image.bytes == edit.before,
-             "Cel or pixels changed")
+      assert(cel.position == edit.position and cel.layer == edit.layer, "Cel or pixels changed")
+      if not edit.allLinks or cel == edit.cel then
+        assert(cel == edit.cel and cel.frameNumber == edit.frame and
+               image.spec == edit.spec and image.bytes == edit.before, "Cel or pixels changed")
+        seen[image.id] = true
+      end
     end
   end
   for id in pairs(plan.images) do
@@ -139,20 +149,25 @@ local function preview(request)
     assert(not plan.images[cel.image.id], "Duplicate image")
   end
 
-  local function storeImage(cel, replacement, position)
+  local function storeImage(cel, frozen, position, allLinks)
     local image = cel.image
-    if image:isEqual(replacement) and position == cel.position then return end
-    local frozen = replacement:clone()
     local moved = position ~= cel.position
     plan.images[image.id] = {
       cel=cel, layer=cel.layer, frame=cel.frameNumber, position=cel.position,
-      spec=image.spec, before=image.bytes,
+      spec=image.spec, before=image.bytes, allLinks=allLinks,
       write=function(target)
         target.image = frozen
         if moved then target.position = position end
       end
     }
     plan.changes = plan.changes + 1
+  end
+
+  -- Programs can retain a drawing callback or a replacement image.
+  -- Remaps own their detached images and can store them directly.
+  local function storeCopy(cel, replacement, position)
+    if position == cel.position and cel.image:isEqual(replacement) then return end
+    storeImage(cel, replacement:clone(), position)
   end
 
   function stage.image(cel, replacement)
@@ -163,27 +178,33 @@ local function preview(request)
            image.colorMode == replacement.colorMode and
            image.spec.transparentColor == replacement.spec.transparentColor,
            "Image size, mode and transparent color must match the cel")
-    storeImage(cel, replacement, cel.position)
+    storeCopy(cel, replacement, cel.position)
   end
 
-  local function paintCel(cel, paint)
-    assert(type(paint) == "function", "Expected a drawing callback")
+  local function selection()
     if not plan.selection then
       plan.canvas = sprite.bounds
       plan.selection = Selection()
       plan.selection:select(sprite.selection)
     end
-    return draw(cel, plan.selection, paint)
+    return plan.selection
+  end
+
+  local function paintCel(cel, paint)
+    assert(type(paint) == "function", "Expected a drawing callback")
+    return draw(cel, selection(), paint)
   end
 
   function stage.draw(cel, paint)
     checkCel(cel)
     local replacement, position = paintCel(cel, paint)
     checkCel(cel)
-    storeImage(cel, replacement, position)
+    storeCopy(cel, replacement, position)
   end
 
-  structure.install(stage, plan, paintCel, checkLayer, checkRaster, function() return running end)
+  local function active() return running end
+  colors.install(stage, plan, active, selection, regular, checkCel, storeImage)
+  structure.install(stage, plan, paintCel, checkLayer, checkRaster, active)
 
   -- Trusted code has the native API. The environment separates request
   -- variables only. Direct native writes can bypass staging and Undo.
@@ -205,6 +226,7 @@ local function apply(plan)
   if plan.changes == 0 then return end
   app.transaction("Apply agent preview", function()
     validate(plan)
+    colors.apply(plan, plan.sprite)
     for _, edit in ipairs(plan.fields) do
       edit.layer[edit.key] = edit.after
     end
@@ -212,6 +234,7 @@ local function apply(plan)
       edit.write(edit.cel)
     end
     if plan.steps then structure.replay(plan, plan.sprite) end
+    colors.checkIndices(plan, plan.sprite)
   end)
 end
 
@@ -233,7 +256,7 @@ return function(directory)
 
   local function render(request, options, plan, panelOnly)
     local sprite = assert(app.sprite, "Open a sprite first")
-    local view = renderer.frame(sprite, plan, request.frame, options.region)
+    local view = renderer.frame(sprite, plan, request.frame, options)
     local image = feedback.prepare(view, options)
     local result = {
       ok=true, width=image and image.width, height=image and image.height,
@@ -244,6 +267,10 @@ return function(directory)
     if view.preview_frame_count then
       result.live_frame_count = view.live_frame_count
       result.preview_frame_count = view.preview_frame_count
+    end
+    if view.palette_size then
+      result.palette_size, result.palette_columns = view.palette_size, view.palette_columns
+      result.live_palette_size, result.swatches_changed = view.live_palette_size, view.swatches_changed
     end
     if plan then result.preview_id = plan.id end
     if image and directory and not panelOnly then
@@ -282,7 +309,7 @@ return function(directory)
       end
       if request.render then
         result, view = render(request, options, plan, panelOnly)
-      elseif plan.steps and not clip then
+      elseif (plan.steps or plan.shrunkSize) and not clip then
         -- Even summary-only structural previews must detect collisions
         -- and invalid combinations of edits before issuing a preview ID.
         renderer.check(plan)

@@ -1,6 +1,7 @@
 -- Export detached composites. The native encoders can switch documents
 -- and write files, but never receive the live sprite or the pending plan.
 local render = require "render"
+local animation = require "animation"
 local fs = app.fs
 local fields = {
   op=true, preview_id=true, name=true, directory=true, format=true,
@@ -14,26 +15,8 @@ local function integer(value, default, min, max, key)
   return math.tointeger(value)
 end
 
-local function selection(sprite, request)
-  if request.tag ~= nil then
-    assert(request.from == nil and request.to == nil, "Choose a tag or a frame range")
-    local match
-    for _, tag in ipairs(sprite.tags) do
-      if tag.name == request.tag then
-        assert(not match, "Ambiguous export tag")
-        match = tag
-      end
-    end
-    assert(match, "Unknown export tag")
-    return match.fromFrame.frameNumber, match.toFrame.frameNumber, match.aniDir
-  end
-  local count = #sprite.frames
-  local first = integer(request.from, 1, 1, count, "from frame")
-  return first, integer(request.to, count, first, count, "to frame"), AniDir.FORWARD
-end
-
 local function capture(sprite, request, sheet)
-  local first, last, direction = selection(sprite, request)
+  local first, last, direction = animation.range(sprite, request)
   local count = last-first+1
   local scale = integer(request.scale, 1, 1, 65535, "scale")
   local w, h = sprite.width*scale, sprite.height*scale

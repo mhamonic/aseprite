@@ -116,6 +116,12 @@ assert(panel.buttons.next.enabled and panel.data.frame == 1)
 panel.buttons.next.onclick()
 assert(panel.labels["Live (no frame)"] and panel.labels.Preview and #sprite.frames == 1)
 assert(not panel.buttons.next.enabled and panel.buttons.prev.enabled)
+panel.buttons.Inspect.onclick()
+assert(panel.data.status:find("Preview") and panel.data.status:find("2 empty"))
+assert(panel.labels.Preview and panel.data.frame==2 and panel.buttons.apply.enabled)
+local checked = exchange{op="inspect", checks={"empty"}, preview_id=staged.preview_id}
+assert(checked.report.empty==2 and checked.report.examples.empty[2]==2)
+assert(panel.buttons.apply.enabled and panel.data.frame==2 and #fs.listFiles(folder)==0)
 local output = exchange{op="export", name="Test", preview_id=staged.preview_id}
 assert(output.frames==2 and panel.data.status=="Exported 2 frames to Test")
 assert(panel.labels.Preview and panel.data.frame==2 and panel.buttons.discard.enabled)
@@ -130,6 +136,9 @@ panel.buttons.Review.onclick()
 assert(panel.labels.Live and panel.labels["Preview (no frame)"])
 panel.buttons.discard.onclick()
 assert(#sprite.frames == 2 and not panel.buttons.apply.enabled)
+panel.buttons.Inspect.onclick()
+assert(panel.data.status:find("Live") and panel.data.status:find("2 empty"))
+assert(not panel.buttons.apply.enabled and #fs.listFiles(folder)==0)
 
 -- The panel plays a local snapshot at native frame durations without
 -- changing the editor's current frame or pausing mailbox polling.

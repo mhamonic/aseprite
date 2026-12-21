@@ -99,6 +99,30 @@ function animation.install(stage, source, queue, frame)
   end
 end
 
+-- Export and inspection use the same inclusive range in timeline order.
+function animation.range(sprite, request)
+  if request.tag ~= nil then
+    assert(request.from == nil and request.to == nil, "Choose a tag or a frame range")
+    local match
+    for _, tag in ipairs(sprite.tags) do
+      if tag.name == request.tag then
+        assert(not match, "Ambiguous tag")
+        match = tag
+      end
+    end
+    assert(match, "Unknown tag")
+    return match.fromFrame.frameNumber, match.toFrame.frameNumber, match.aniDir
+  end
+  local count = #sprite.frames
+  local first,last = request.from,request.to
+  if first == nil then first = 1 end
+  if last == nil then last = count end
+  assert(type(first) == "number" and math.tointeger(first) == first and
+         type(last) == "number" and math.tointeger(last) == last and
+         first >= 1 and first <= last and last <= count, "Invalid frame range")
+  return math.tointeger(first),math.tointeger(last),AniDir.FORWARD
+end
+
 -- Match Aseprite's innermost tag selection. Retain only plain values
 -- during playback, as the temporary preview document will be closed.
 function animation.sequence(sprite, selected)

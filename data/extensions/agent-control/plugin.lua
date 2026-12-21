@@ -2,6 +2,23 @@ local newSession = require "session"
 local poll = require "mailbox"
 local dialog, startup
 
+local function inspectionText(result)
+  local report = result.report
+  local counts = {}
+  local function add(n,label,plural)
+    if n and n > 0 then
+      counts[#counts+1] = n .. " " .. (n == 1 and label or plural or label)
+    end
+  end
+  add(report.empty,"empty")
+  add(report.strays,"isolated pixel","isolated pixels")
+  add(report.duplicates,"duplicate","duplicates")
+  add(report.alignment,"misaligned")
+  add(report.unused,"unused swatch","unused swatches")
+  local title = result.preview_id and "Preview" or "Live"
+  return title .. "  " .. (#counts == 0 and "No findings" or table.concat(counts,", "))
+end
+
 local function paint(gc, view)
   local width, height = gc.width, gc.height
   local ink = Color{ r=231, g=232, b=236 }
@@ -129,6 +146,13 @@ local function openPanel(directory, marker)
     local text
     if not result.ok then
       text = result.error
+    elseif result.report then
+      text = inspectionText(result)
+      if result.changes then
+        text = summary .. "  " .. text
+      else
+        images = view
+      end
     elseif result.sheet or result.gif then
       text = "Exported " .. result.frames .. (result.frames == 1 and " frame" or " frames") ..
              " to " .. app.fs.fileName(result.directory)
@@ -234,6 +258,9 @@ local function openPanel(directory, marker)
         :button{ text="Palette", onclick=function() review(0,"palette") end }
         :button{ text="Mask", onclick=function() review(0,"mask") end }
         :newrow()
+        :button{ text="Inspect", onclick=function()
+          show(handle(json.encode{op="inspect",preview_id=pending}, true))
+        end }
         :button{ text="Play all", onclick=function() play() end }
         :button{ text="Play tag", onclick=function() play(dialog.data.frame) end }
         :button{ id="stopPlayback", text="Stop playback", enabled=false, onclick=stopPlayback }

@@ -3,6 +3,7 @@
 
 local renderer = require "render"
 local export = require "export"
+local inspection = require "inspection"
 local feedback = require "feedback"
 local draw = require "drawing"
 local colors = require "colors"
@@ -314,8 +315,11 @@ return function(directory)
       assert(request.render == nil or type(request.render) == "boolean", "Expected boolean render")
       assert(request.play == nil or request.play == "all" or request.play == "tag",
              "Expected play to be all or tag")
+      local inspect = request.inspect and inspection(request.inspect, true)
       local plan = preview(request)
       local result, view = { ok=true, preview_id=plan.id }
+      local report
+      if inspect then report = renderer.inspect(plan.sprite, plan, inspect) end
       local clip
       if request.play then
         local selected
@@ -327,11 +331,12 @@ return function(directory)
       end
       if request.render then
         result, view = render(request, options, plan, panelOnly)
-      elseif (plan.steps or plan.shrunkSize) and not clip then
+      elseif (plan.steps or plan.shrunkSize) and not clip and not report then
         -- Even summary-only structural previews must detect collisions
         -- and invalid combinations of edits before issuing a preview ID.
         renderer.check(plan)
       end
+      result.report = report
       -- The clip stays with the panel. Only result crosses the mailbox.
       if clip then
         view = view or {}
@@ -341,15 +346,19 @@ return function(directory)
       result.summary, result.changes = plan.summary, plan.changes
       return result, view
     end
-    if request.op == "render" or request.op == "export" then
+    if request.op == "render" or request.op == "export" or request.op == "inspect" then
       local plan
       if request.preview_id ~= nil then
         assert(pending and pending.id == request.preview_id, "Unknown or expired preview")
         validate(pending)
         plan = pending
       end
-      if request.op == "export" then
-        return export(request, directory, assert(app.sprite, "Open a sprite first"), plan)
+      local sprite = assert(app.sprite, "Open a sprite first")
+      if request.op == "inspect" then
+        local report = renderer.inspect(sprite, plan, inspection(request))
+        return {ok=true, report=report, preview_id=request.preview_id}
+      elseif request.op == "export" then
+        return export(request, directory, sprite, plan)
       end
       return render(request, options, plan, panelOnly)
     end

@@ -3,7 +3,8 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can [inspect selections](#select-and-mask-pixels),
+ID. You can [check sprite quality](#inspect-sprite-quality),
+[inspect selections](#select-and-mask-pixels),
 [compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
 play staged animations and [export sprite sheets and GIFs](#export-sprite-sheets-and-gifs).
 For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
@@ -152,6 +153,74 @@ temporary copy of the sprite. This can trigger document
 events and use extra memory for large animations. It restores the active
 sprite, layer and frame. A timeline selection of individual cels may
 return as a frame selection because Lua cannot set the cel range directly.
+
+## Inspect sprite quality
+
+Extension 0.14.0 can check a sprite or a pending preview without
+creating files, changing the document or consuming the preview ID.
+Click **Inspect** to see counts in the panel for the pending preview,
+or the live sprite when there is no preview. The client can request
+either source explicitly.
+
+```sh
+# Live sprite, counts and frame metadata only.
+python3 misc/agent-control.py '{"op":"inspect","limit":0}'
+
+# Check a staged animation, keeping up to two examples per check.
+python3 misc/agent-control.py '{"op":"inspect","preview_id":"<id>","checks":["strays","empty","duplicates"]}'
+```
+
+The reply's `report` includes the canvas width and height, the first
+and last frame numbers, frame count and total duration in milliseconds.
+Omit `checks` to run all five. Each requested check has a count, even
+when it finds nothing. `report.examples` appears only when there are
+examples to show. Set `limit` from 0 to 16 per check, default 2.
+
+| Check | What it counts | Example fields |
+| --- | --- | --- |
+| `strays` | Visible pixels with no visible neighbor in any of the eight directions. A pixel with any alpha above zero counts as visible. | `frame`, `x`, `y` |
+| `empty` | Frames with a fully transparent composite. | Frame number |
+| `duplicates` | Nonempty frames that exactly match an earlier composite in the range, even with different durations or layers. | `frame`, `match` (earliest match) |
+| `alignment` | Nonempty frames whose chosen edge differs from the first nonempty frame by more than `tolerance` pixels. | `frame`, signed `delta` |
+| `unused` | Palette entries with no matching stored artwork in the range or in any tileset. | `palette_frame`, `index` |
+
+Choose a unique `tag` or an inclusive `from` and `to` range. The default
+covers the whole timeline in frame order, ignoring tag direction and
+repeats. Frames start at 1. Pixel coordinates and palette indices start
+at 0. Use `edge` with `"bottom"` (default), `"top"`, `"left"` or `"right"`.
+The alignment check reports the reference frame, edge and pixel value
+in `baseline`. Positive deltas mean down or right. The default tolerance
+is zero. The check measures the visible bounds of the whole composite,
+so an opaque backdrop can hide movement on another layer.
+
+The unused-color check includes hidden and off-canvas cel pixels and
+unplaced tiles. It checks each active palette separately. Indexed sprites
+use exact indices and exclude the reserved transparent index. RGB and
+grayscale sprites use exact RGBA values, including alpha. A swatch
+unused in a tag may be used elsewhere. Check the full timeline before
+considering palette cleanup.
+
+### Check proposed edits in one request
+
+Pass `"inspect":true` to `run` for the default checks, or supply an
+`inspect` object with the options above. The report covers the proposed
+sprite, including new frames and tags. Apply still validates the edits
+again. The findings are advisory. A hold, a sparkle or a deliberate
+movement can be intentional.
+
+For example, apply [mint-potion.lua](examples/mint-potion.lua) to a blank
+96×64 RGB sprite. With the potion cel active and no selection, preview
+five poses over a two-pixel drop.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","inspect":{"checks":["duplicates","alignment"],"tolerance":1},"program":"stage.tween(app.cel,{frames=5,dy=2}) return \"Five poses\""}'
+```
+
+Rounding to whole pixels makes frame 3 repeat frame 2 and frame 5 repeat
+frame 4. Frames 4 and 5 are two pixels below the baseline. The report
+therefore includes `"duplicates":2` and `"alignment":2`. Use the returned
+ID with `inspect` to try a different tolerance, or Discard to keep the
+original artwork.
 
 ## Inspect a region or compare edits
 
@@ -922,6 +991,7 @@ example with the applied composite and timing. Export tests reopen PNGs
 and GIFs, check metadata, and exercise stale previews, destination
 collisions and cancelled writes. Tilemap tests cover shared tilesets,
 flips, cropped cels, masks, stale content and the creek example.
-The startup test drives
+Inspection tests compare staged and applied reports, including keyed
+palettes and nonconsecutive repeats. The startup test drives
 the panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

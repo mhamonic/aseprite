@@ -87,6 +87,10 @@ local function twoPalettes()
 end
 
 sprite = twoPalettes()
+local audit = handle(json.encode{op="inspect",checks={"unused"},limit=1})
+assert(audit.ok and audit.report.unused==508 and audit.report.examples.unused[1].palette_frame==1)
+audit = handle(json.encode{op="inspect",checks={"unused"},from=2})
+assert(audit.report.unused==254 and audit.report.examples.unused[1].palette_frame==2)
 result, id, view = run("stage.palette(sprite.palettes[2],{[1]=Color(200,110,22)})",nil,2)
 assert(result.ok, result.error)
 assert(view.live:getPixel(0,0) == rgb(10,70,220) and view.preview:getPixel(0,0) == rgb(200,110,22))

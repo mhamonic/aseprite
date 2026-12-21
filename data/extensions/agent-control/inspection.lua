@@ -13,8 +13,17 @@ local samples = {
 }
 local edges = {
   left=function(r) return r.x end, right=function(r) return r.x+r.width-1 end,
-  top=function(r) return r.y end, bottom=function(r) return r.y+r.height-1 end
+  top=function(r) return r.y end, bottom=function(r) return r.y+r.height-1 end,
+  centerX=function(r) return r.x+(r.width-1)//2 end,
+  centerY=function(r) return r.y+(r.height-1)//2 end
 }
+
+-- Inspection and alignment use the same inclusive pixel coordinates.
+function inspection.anchor(edge)
+  if edge == nil then edge = "bottom" end
+  assert(edges[edge], "Unknown alignment edge")
+  return edges[edge],edge == "left" or edge == "right" or edge == "centerX"
+end
 
 local function checks(list)
   if list == nil then return samples end
@@ -207,7 +216,7 @@ function inspection.prepare(options, nested)
   local tolerance = integer(options.tolerance,0,0x7fffffff)
   local edge = options.edge
   if edge == nil then edge = "bottom" end
-  assert(edges[edge], "Unknown alignment edge")
+  inspection.anchor(edge)
   assert(selected.alignment or (options.edge == nil and options.tolerance == nil),
          "Edge and tolerance require the alignment check")
   return function(sprite) return inspect(sprite,options,selected,limit,edge,tolerance) end

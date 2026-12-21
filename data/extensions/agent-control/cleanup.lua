@@ -1,30 +1,12 @@
 -- Analyze the disposable preview once. Keep only detached replacements
 -- and timeline coordinates for subsequent reviews and Apply.
 local inspection = require "inspection"
+local structure = require "structure"
 local render = require "render"
 local animation = require "animation"
 local colors = require "colors"
 local cleanup = {}
 local pc = app.pixelColor
-
--- Layer IDs differ on every preview copy. Layer order is stable after
--- replaying the preceding steps against the validated document.
-local function imageLayers(sprite)
-  local layers = {}
-  local function visit(parent,visible,editable)
-    for _,layer in ipairs(parent.layers) do
-      local shown = visible and layer.isVisible and layer.opacity ~= 0
-      local unlocked = editable and layer.isEditable
-      if layer.isGroup then
-        visit(layer,shown,unlocked)
-      else
-        layers[#layers+1] = {layer=layer,visible=shown,editable=unlocked}
-      end
-    end
-  end
-  visit(sprite,true,true)
-  return layers
-end
 
 local function linkedImages(sprite)
   local seen,shared = {},{}
@@ -237,7 +219,7 @@ function cleanup.install(stage,plan,queue,selection)
     if mask and mask.isEmpty then mask = nil end
     local edits,changes
     queue(function(sprite)
-      local layers = imageLayers(sprite)
+      local layers = structure.imageLayers(sprite)
       if edits then
         for _,apply in ipairs(edits) do apply(sprite,layers) end
         return changes

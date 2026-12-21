@@ -5,6 +5,7 @@ window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
 ID. You can [import sprite sheets](#import-sprite-sheets),
 [check sprite quality](#inspect-sprite-quality),
+[align animation frames](#align-animation-frames),
 [clean up artwork](#clean-up-artwork),
 [inspect selections](#select-and-mask-pixels),
 [compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
@@ -189,7 +190,8 @@ examples to show. Set `limit` from 0 to 16 per check, default 2.
 Choose a unique `tag` or an inclusive `from` and `to` range. The default
 covers the whole timeline in frame order, ignoring tag direction and
 repeats. Frames start at 1. Pixel coordinates and palette indices start
-at 0. Use `edge` with `"bottom"` (default), `"top"`, `"left"` or `"right"`.
+at 0. Use `edge` with `"bottom"` (default), `"top"`, `"left"`, `"right"`,
+`"centerX"` or `"centerY"`.
 The alignment check reports the reference frame, edge and pixel value
 in `baseline`. Positive deltas mean down or right. The default tolerance
 is zero. The check measures the visible bounds of the whole composite,
@@ -314,6 +316,8 @@ of program text.
   the resulting animation before applying it.
 * [Import sprite sheets](#import-sprite-sheets) with `stage.importSheet(args)`
   to create editable cels, frames and tags from a PNG grid or Aseprite JSON.
+* [Align animation frames](#align-animation-frames) with `stage.align(options)`
+  to correct horizontal jitter or uneven baselines.
 * [Clean up artwork](#clean-up-artwork) with `stage.cleanup(options)` to
   remove isolated pixels, combine holds or compact the palette.
 
@@ -338,6 +342,52 @@ end
 stage.image(cel, copy)
 return changed .. " matching pixels"
 ```
+
+## Align animation frames
+
+With extension 0.17.0 or later, `stage.align()` matches the bottom
+visible pixel of each pose to the first nonempty frame. It moves
+whole cels together and keeps the original images, tags and timing.
+The selection stays in place and does not limit this operation.
+
+For example, preview a walk cycle on a transparent canvas. Correct up
+to two pixels of vertical jitter and leave larger movements alone.
+The inspection report measures the result before Apply.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.align(args)","args":{"tag":"Walk","maxShift":2},"inspect":{"tag":"Walk","checks":["alignment"]},"play":"all"}'
+```
+
+| Option | Meaning |
+| --- | --- |
+| `tag` or `from`, `to` | Choose a unique tag or an inclusive range of frame numbers starting at 1. Defaults to the whole timeline. Empty frames stay empty. |
+| `edge` | Align vertically with `"bottom"` (default), `"top"` or `"centerY"`. Align horizontally with `"left"`, `"right"` or `"centerX"`. For even sizes the center is the left or upper middle pixel. |
+| `reference` | Use a nonempty frame number in the range, or `"median"` to avoid anchoring to an unusual opening pose. Each nonempty frame contributes once. An even count uses the lower middle coordinate. |
+| `target` | Supply a fixed canvas coordinate starting at 0 instead of a reference frame. |
+| `tolerance` | Leave differences up to this many pixels alone. Defaults to 0. |
+| `maxShift` | Skip larger corrections. Defaults to unlimited and must be at least `tolerance`. |
+| `layer` | Pass a native layer, group or staged layer handle in Lua to measure and move just that subject. The default is the whole visible sprite. |
+
+An opaque backdrop can hide a moving subject from the whole-sprite
+measurement. To align a character over a fixed background, select its
+layer or group and run both axes in one preview.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.align{layer=app.layer,edge=\"centerX\",reference=\"median\"} stage.align{layer=app.layer,edge=\"bottom\",reference=\"median\"}","render":true,"view":"compare"}'
+```
+
+Alignment sees earlier staged edits, including imported cels and new
+tags. Place it before `stage.cleanup`. The default summary counts
+distinct frame numbers moved and reports corrections over `maxShift`.
+Each native position edit adds one to `changes`. A linked position
+moves once and only when every exposure needs the same shift.
+
+Only visible, editable raster artwork can move. A preview fails if a
+move would affect locked artwork, a background, a reference layer or a
+tilemap, or if the stored artwork would extend outside the canvas before
+or after the move. Transparent padding can extend past the canvas.
+Review and Apply reuse the positions computed in the preview. One
+Undo restores the original positions.
 
 ## Clean up artwork
 
@@ -1107,6 +1157,7 @@ flips, cropped cels, masks, stale content and the creek example.
 Inspection tests compare staged and applied reports, including keyed
 palettes and nonconsecutive repeats. Cleanup tests cover selections,
 linked cels, hold timing, tag boundaries, indexed remapping and Undo.
-The startup test drives
-the panel callbacks in batch mode to check launch, playback, cancellation
+Alignment tests cover grouped poses, clipped pixels, linked positions,
+reference frames and median baselines. The startup test drives the
+panel callbacks in batch mode to check launch, playback, cancellation
 and cleanup.

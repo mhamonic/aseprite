@@ -5,6 +5,7 @@ local renderer = require "render"
 local export = require "export"
 local inspection = require "inspection"
 local cleanup = require "cleanup"
+local alignment = require "alignment"
 local sheets = require "sheets"
 local feedback = require "feedback"
 local draw = require "drawing"
@@ -215,8 +216,10 @@ local function preview(request)
   end
 
   colors.install(stage, plan, active, selection, regular, checkCel, storeImage)
-  local queue = structure.install(stage, plan, paintCel, checkLayer, checkRaster, active, selection)
+  local queue, layerKey = structure.install(stage, plan, paintCel, checkLayer, checkRaster,
+                                            active, selection)
   sheets.install(stage, plan, queue, active)
+  alignment.install(stage, plan, queue, layerKey)
   cleanup.install(stage, plan, queue, selection)
 
   -- Trusted code has the native API. The environment separates request
@@ -350,6 +353,7 @@ return function(directory)
       if plan.summary == "" then
         local parts = {}
         if plan.importFrames then parts[#parts+1] = sheets.summary(plan) end
+        if plan.alignment then parts[#parts+1] = alignment.summary(plan.alignment) end
         if plan.cleanup then parts[#parts+1] = cleanup.summary(plan.cleanup) end
         plan.summary = table.concat(parts,". ")
       end

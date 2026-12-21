@@ -17,6 +17,8 @@ local function options(patch, frame)
     elseif key == "repeats" then
       assert(type(value) == "number" and math.tointeger(value) == value and
              value >= 0 and value <= 65535, "Expected tag repeats of 0..65535")
+    elseif key == "data" then
+      assert(type(value) == "string" and utf8.len(value) and not value:find("%z"),"Invalid tag data")
     elseif key == "color" then
       assert(type(value) == "userdata" and value.rgbaPixel, "Expected a tag color")
       value = Color(value.red, value.green, value.blue, value.alpha)

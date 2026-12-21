@@ -87,12 +87,15 @@ end
 -- Inspect the final document so a single plan can retire an index
 -- and replace all its uses, in either staging order.
 function colors.checkIndices(plan, sprite)
-  if not plan.shrunkSize then return end
+  -- Imported indexed cels use the destination frame's palette.
+  if not plan.shrunkSize and not (plan.importFrames and sprite.colorMode == ColorMode.INDEXED) then
+    return
+  end
   local checked = {}
   local function check(image, size)
     if image.colorMode == ColorMode.INDEXED and size < (checked[image.id] or 256) then
       for pixel in image:pixels() do
-        assert(pixel() < size, "Palette shrink would leave an index without a color")
+        assert(pixel() < size, "Pixel index is outside the frame palette")
       end
       checked[image.id] = size
     end
@@ -103,6 +106,7 @@ function colors.checkIndices(plan, sprite)
     while i > 1 and palettes[i].frameNumber > cel.frameNumber do i = i-1 end
     check(cel.image,#palettes[i])
   end
+  if not plan.shrunkSize then return end
   -- Tiles can be placed on any frame, including previously unused tiles.
   local sets = sprite.tilesets
   for i=1,#sets do

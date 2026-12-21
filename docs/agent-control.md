@@ -3,7 +3,8 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can [check sprite quality](#inspect-sprite-quality),
+ID. You can [import sprite sheets](#import-sprite-sheets),
+[check sprite quality](#inspect-sprite-quality),
 [clean up artwork](#clean-up-artwork),
 [inspect selections](#select-and-mask-pixels),
 [compare palettes](#analyze-and-edit-colors), [edit tilemaps](#edit-tilemaps-and-tilesets),
@@ -311,6 +312,8 @@ of program text.
   to move, flip, resize, rotate or duplicate pixels in one call.
 * [Tween a cel](#tween-a-cel) to generate intermediate poses and play
   the resulting animation before applying it.
+* [Import sprite sheets](#import-sprite-sheets) with `stage.importSheet(args)`
+  to create editable cels, frames and tags from a PNG grid or Aseprite JSON.
 * [Clean up artwork](#clean-up-artwork) with `stage.cleanup(options)` to
   remove isolated pixels, combine holds or compact the palette.
 
@@ -742,7 +745,8 @@ leaves the original sprite alone.
 | `stage.tag(tag, patch)` | Change fields on a native tag or a new tag handle. |
 | `stage.deleteTag(tag)` | Remove the tag and keep the frames. |
 
-Use `aniDir`, `repeats` and `color` in the optional tag options table.
+The optional tag options table accepts `aniDir`, `repeats`, `color` and
+`data` (UTF-8 text).
 Patches can also set `name`, `fromFrame` and `toFrame`. A changed patch
 counts once. Directions are `AniDir.FORWARD`, `AniDir.REVERSE`,
 `AniDir.PING_PONG` and `AniDir.PING_PONG_REVERSE`. Repeats range from 0
@@ -824,6 +828,69 @@ The panel snapshots the chosen range when playback starts, using small
 frame images and reducing their resolution for long clips. Preparing a
 large animation can briefly block the editor. Display timing depends on
 the UI timer. The active frame stays put and Apply checks for edits again.
+
+## Import sprite sheets
+
+Open an RGB sprite the size of **one frame**. Start with a blank sprite
+for a new animation. With extension 0.16.0 or later, the program below
+reads a PNG once, slices it locally and plays the preview. Replace the
+path with a file accessible to Aseprite. The editor may prompt for read
+access.
+
+For example, use a 16×16 canvas and a 67×33 PNG with four columns, two
+rows and one pixel between cells. The first row becomes Walk and the
+second becomes Jump. The eight frames play for 640 ms in total.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.importSheet(args)","args":{"file":"/art/Moves.png","padding":1,"tags":["Walk","Jump"],"ms":80},"play":"all"}'
+```
+
+For a sheet [exported by Agent Control](#export-sprite-sheets-and-gifs),
+pass the JSON file instead. Leave its PNG beside it. This command also
+checks the proposed timeline without sending any pixels to the client.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","program":"stage.importSheet(args)","args":{"file":"/art/Moves.json"},"inspect":{"limit":0}}'
+```
+
+The importer uses Aseprite's JSON **array** order, frame rectangles,
+trim offsets, durations and tag ranges. It restores tag directions,
+repeat counts, colors and text. Rotated cells and JSON hash layouts
+are unsupported. A sheet contains flattened artwork, so importing it
+creates a new top layer with one independent cel per frame, including
+blank frames. Existing layers and tag ranges stay intact.
+
+| Option | Meaning |
+| --- | --- |
+| `file` | Path to a PNG or JSON file. Aseprite resolves indexed PNG colors using the source palette. |
+| `image` | In Lua, supply a native `Image` in place of `file`. Its color mode and transparent index must match the destination. Indexed images use the destination palettes. |
+| `name` | Name of the new layer. Defaults to the file title or `Imported`. |
+| `start` | First destination frame, starting at 1 (default). Use `#sprite.frames+1` to append. |
+| `ms` | Optional duration for every imported frame, from 1 to 65,535 ms. Overrides JSON timing. A grid keeps existing timings and adds frames at 100 ms by default. |
+
+These additional options apply only to PNG and native image grids.
+
+| Option | Meaning |
+| --- | --- |
+| `width`, `height` | Cell size in pixels, defaulting to the destination canvas. Smaller cells sit at the top left. |
+| `x`, `y`, `padding` | Starting pixel and gap between cells on both axes. Each defaults to 0. |
+| `columns`, `rows` | Grid dimensions. By default the importer takes all complete cells that fit. |
+| `order` | Read across `"rows"` (default) or down `"columns"`. |
+| `count` | Stop after this many cells, for example to omit unused slots in the last row. |
+| `tag` or `tags` | One tag name for the whole import or an array of names, one per imported row or column in reading order. |
+
+`local first,last,layer = stage.importSheet(args)` returns the inclusive
+frame numbers and a layer handle for later staging calls. The reply
+counts layer, frame, cel, timing and tag edits separately. Frame timing
+affects all layers. Appending frames or setting durations requires all
+layers and groups to be editable. Use the [preview ID](#preview-and-apply)
+to review, apply or discard. Review and Apply reuse the frozen artwork
+even if the source file changes. Run again to pick up file changes.
+
+The canvas must fit every frame. The timeline can have up to 65,535
+frames. The PNG and the total area of the imported cells each have a
+limit of 33,554,432 pixels. The same limit applies to newly generated
+background pixels. JSON metadata is limited to 16 MiB.
 
 ## Export sprite sheets and GIFs
 
@@ -1032,9 +1099,10 @@ run `cd tests && bash run-tests.sh agent_control`. The test exercises
 the live Lua API, preview validation, the file exchange, frame rendering,
 PNG cleanup and Undo/Redo. It compares the proposed frame with the
 rendered result after Apply. The animation test compares the bounce
-example with the applied composite and timing. Export tests reopen PNGs
-and GIFs, check metadata, and exercise stale previews, destination
-collisions and cancelled writes. Tilemap tests cover shared tilesets,
+example with the applied composite and timing. Import tests cover grids,
+trimmed frames, indexed PNGs and a JSON round trip with timing and tags.
+Export tests reopen PNGs and GIFs, check metadata, and exercise stale
+previews, destination collisions and cancelled writes. Tilemap tests cover shared tilesets,
 flips, cropped cels, masks, stale content and the creek example.
 Inspection tests compare staged and applied reports, including keyed
 palettes and nonconsecutive repeats. Cleanup tests cover selections,

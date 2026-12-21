@@ -1,8 +1,8 @@
 {
   "name": "agent-control",
   "displayName": "Agent Control",
-  "description": "Run trusted local Lua and preview staged artwork and animations before applying.",
-  "version": "0.6.0",
+  "description": "Run trusted local Lua, review pixel changes and animations, and apply edits in one Undo step.",
+  "version": "0.7.0",
   "publisher": "mhamonic",
   "categories": ["Scripts"],
   "contributes": {

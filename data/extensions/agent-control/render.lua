@@ -4,9 +4,10 @@ local structure = require "structure"
 local animation = require "animation"
 local render = {}
 
-local function composite(sprite, frame)
-  local image = Image(sprite.width, sprite.height, ColorMode.RGB)
-  if frame <= #sprite.frames then image:drawSprite(sprite, frame) end
+local function composite(sprite, frame, area)
+  area = area or sprite.bounds
+  local image = Image(area.width, area.height, ColorMode.RGB)
+  if frame <= #sprite.frames then image:drawSprite(sprite, frame, Point(-area.x, -area.y)) end
   return image
 end
 
@@ -80,38 +81,19 @@ local function proposed(sprite, plan, frame, inspect)
   return image
 end
 
-local function differences(a, b)
-  if a == b or a:isEqual(b) then return 0 end
-  local left, right = a.bytes, b.bytes
-  local stride, width = a.rowStride, a.width * 4
-  local changed = 0
-  for y = 0, a.height - 1 do
-    local start = y * stride + 1
-    local last = start + width - 1
-    if left:sub(start, last) ~= right:sub(start, last) then
-      for pos = start, last, 4 do
-        if string.unpack("I4", left, pos) ~= string.unpack("I4", right, pos) then
-          changed = changed + 1
-        end
-      end
-    end
-  end
-  return changed
-end
-
 function render.check(plan)
   proposed(plan.sprite, plan)
 end
 
-function render.frame(sprite, plan, frame)
+function render.frame(sprite, plan, frame, region)
   frame = math.tointeger(frame or app.frame.frameNumber)
   local count = #sprite.frames
   local proposedCount = plan and plan.frames or count
   local slots = math.max(count, proposedCount)
   assert(frame <= slots, "Frame number is out of range")
-  local live = composite(sprite, frame)
+  local live = composite(sprite, frame, region)
   local ms = duration(sprite, frame)
-  local view = { live=live, frame=frame, frame_count=slots, duration_ms=ms }
+  local view = { live=live, frame=frame, frame_count=slots, duration_ms=ms, region=region }
   if count ~= proposedCount then
     view.live_frame_count, view.preview_frame_count = count, proposedCount
   end
@@ -121,10 +103,9 @@ function render.frame(sprite, plan, frame)
       view.preview = proposed(sprite, plan, frame, function(copy)
         view.duration_ms = duration(copy, frame)
         if view.duration_ms ~= ms then view.live_duration_ms = ms end
-        return composite(copy, frame)
+        return composite(copy, frame, region)
       end)
     end
-    view.pixels_changed = differences(live, view.preview)
   end
   return view
 end

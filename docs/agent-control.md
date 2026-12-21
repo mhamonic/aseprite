@@ -3,8 +3,8 @@
 Run a short Lua program against the active sprite in an open Aseprite
 window. Aseprite keeps the objects, loops and proposed edits in memory.
 By default the client receives a summary, a change count and a preview
-ID. You can review frames and play staged animations in Aseprite or
-request a small PNG when the agent needs visual feedback.
+ID. You can review frames and play staged animations in Aseprite.
+For visual feedback, request a [change summary or cropped PNG](#inspect-a-region-or-compare-edits).
 
 **Only run trusted code.** Anyone who can write to the session directory
 can run Lua in the editor and request Apply. Direct writes through the
@@ -127,7 +127,7 @@ python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","frame":2,"max
 ```
 
 * `frame` starts at 1 and defaults to the active frame. The reply gives
-  `frame`, `frame_count`, and the exported PNG's `width` and `height`.
+  `frame` and `frame_count`. Image replies include `width` and `height`.
   Omit `max_size` to export at full resolution. `duration_ms` is the
   duration of the rendered frame if present. A changed or removed
   duration also returns the previous value in `live_duration_ms`.
@@ -150,6 +150,61 @@ temporary copy of the sprite. This can trigger document
 events and use extra memory for large animations. It restores the active
 sprite, layer and frame. A timeline selection of individual cels may
 return as a frame selection because Lua cannot set the cel range directly.
+
+## Inspect a region or compare edits
+
+With extension 0.7.0 or later, use **Zoom to changes** to compare the
+affected area with two pixels of context. **Highlight changes** marks
+each difference on a dimmed preview. The arrows keep the chosen mode
+as you switch frames. **Review** returns to the whole frame.
+
+The same options work on `render` and on `run` with `"render":true`.
+For example, on an RGB sprite with an active, unlocked raster cel, request
+the counts first. This call writes no PNG.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","render":true,"view":"stats","program":"stage.draw(app.cel,function(d) d:rect(2,2,4,4,0xffffffff,true) end) return \"Paint a white square\""}'
+```
+
+On a blank RGB sprite at least 6×6 with no selection, the reply reports
+16 added pixels and `"changed_bounds":{"x":2,"y":2,"width":4,"height":4}`.
+Reuse the returned ID to ask for just the comparison you need.
+
+```sh
+# Live on the left, preview on the right, both in one PNG.
+python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","view":"compare","region":"changes","padding":2,"max_size":128}'
+
+# Highlight changed pixels without losing isolated edits at small sizes.
+python3 misc/agent-control.py '{"op":"render","preview_id":"<id>","view":"diff","max_size":96}'
+
+# Read a specific area of a live sprite large enough to contain it.
+python3 misc/agent-control.py '{"op":"render","region":{"x":16,"y":8,"width":32,"height":24}}'
+```
+
+| `view` | Result |
+| --- | --- |
+| `"image"` (default) | Live image or the pending preview. |
+| `"stats"` | Counts of `added`, `removed` and `modified` pixels, plus the smallest `changed_bounds` rectangle when pixels differ. |
+| `"compare"` | Two equal panels separated by one gray pixel. `max_size` limits the combined PNG and must be at least 3. |
+| `"diff"` | Green for added pixels, pink for removed pixels, amber for modified pixels. White indicates multiple change types mapped to one output pixel. |
+
+Comparison views and `"region":"changes"` require a preview. Added and
+removed pixels cross the boundary between transparent and visible.
+Changes in color or opacity of visible pixels count as modified.
+
+* An explicit `region` uses zero-based sprite coordinates, integer sizes
+  and positive dimensions. It must fit inside the canvas. The extension
+  composites and counts just that rectangle at full resolution.
+* `"region":"changes"` finds the visible changes across the whole frame
+  and crops to their bounds. Optional integer `padding` adds context on
+  every side, stopping at the canvas edges. The default is zero.
+* The returned `region` gives the source rectangle before scaling. When
+  an automatic crop finds no changed pixels, the reply reports
+  `"pixels_changed":0` and omits the rectangle and image. This and
+  `"view":"stats"` leave previous PNGs intact.
+
+**Apply commits the entire preview.** A region limits what you inspect.
+Edits outside it, including changes on other frames, still apply.
 
 ## Write a program
 

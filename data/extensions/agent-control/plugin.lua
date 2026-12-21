@@ -6,8 +6,8 @@ local function paint(gc, view)
   local width, height = gc.width, gc.height
   local ink = Color{ r=231, g=232, b=236 }
   local tiles = { Color{ r=70, g=72, b=82 }, Color{ r=88, g=90, b=100 } }
-  local function label(text, x, y)
-    gc.color = ink
+  local function label(text, x, y, color)
+    gc.color = color or ink
     gc:fillText(text, x - gc:measureText(text).width // 2, y)
   end
   gc.color = Color{ r=39, g=40, b=48 }
@@ -21,7 +21,7 @@ local function paint(gc, view)
     if scale >= 1 then scale = math.floor(scale) end
     local w = math.max(1, math.floor(image.width * scale))
     local h = math.max(1, math.floor(image.height * scale))
-    label(title, x + area // 2, 4)
+    if title then label(title, x + area // 2, 4) end
     local left, top = x + (area - w) // 2, 18 + (height - 22 - h) // 2
     for y = 0, h - 1, 8 do
       for dx = 0, w - 1, 8 do
@@ -33,6 +33,11 @@ local function paint(gc, view)
   end
   if view.motion then
     draw(view.motion, 0, width, view.title)
+  elseif view.highlight then
+    draw(view.highlight, 0, width)
+    for i,entry in ipairs(view.legend) do
+      label(entry.label, (2*i-1)*width//(2*#view.legend), 4, entry.color)
+    end
   elseif view.preview then
     local added = view.live_frame_count and view.frame > view.live_frame_count
     local removed = view.preview_frame_count and view.frame > view.preview_frame_count
@@ -60,6 +65,9 @@ local function openPanel(directory, marker)
       details = "of " .. view.frame_count
       if view.live then
         details = details .. "    " .. view.live.width .. " x " .. view.live.height
+        if view.region then
+          details = details .. string.format(" at (%d,%d)", view.region.x, view.region.y)
+        end
       end
       if view.duration_ms then
         local before = view.live_duration_ms and view.live_duration_ms .. " -> " or ""
@@ -121,6 +129,8 @@ local function openPanel(directory, marker)
     dialog:modify{ id="status", text=text:gsub("%c", " ") }
     dialog:modify{ id="apply", enabled=id ~= nil }
     dialog:modify{ id="discard", enabled=id ~= nil }
+    dialog:modify{ id="focus", enabled=id ~= nil }
+    dialog:modify{ id="highlight", enabled=id ~= nil }
     if images and images.playback then
       startPlayback(images.playback)
     else
@@ -136,9 +146,17 @@ local function openPanel(directory, marker)
     startPlayback(clip)
   end
 
-  local function review(offset)
+  local function review(offset, focus)
     local frame = dialog.data.frame + offset
-    show(handle(json.encode{ op="render", frame=frame, preview_id=pending }, true))
+    if offset ~= 0 and view then focus = view.focus end
+    local request = {op="render", frame=frame, preview_id=pending}
+    if focus then
+      request.region, request.padding = "changes", 2
+      -- Project even isolated differences into the visible canvas.
+      if focus == "diff" then request.view, request.max_size = "diff", 124 end
+    end
+    show(handle(json.encode(request), true))
+    if view then view.focus = focus end
   end
 
   local function finish(op)
@@ -189,6 +207,9 @@ local function openPanel(directory, marker)
         :button{ id="next", text=">", enabled=false, onclick=function() review(1) end }
         :button{ text="Review", onclick=function() review(0) end }
         :label{ id="details", text="" }
+        :newrow()
+        :button{ id="focus", text="Zoom to changes", enabled=false, onclick=function() review(0,"image") end }
+        :button{ id="highlight", text="Highlight changes", enabled=false, onclick=function() review(0,"diff") end }
         :newrow()
         :button{ text="Play all", onclick=function() play() end }
         :button{ text="Play tag", onclick=function() play(dialog.data.frame) end }

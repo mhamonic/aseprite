@@ -2,12 +2,40 @@
 -- Apply never runs the agent's program a second time.
 
 local renderer = require "render"
+local feedback = require "feedback"
 local draw = require "drawing"
 local structure = require "structure"
 
 -- Aseprite builds can round fractional values in math.tointeger().
 local function isInteger(value)
   return type(value) == "number" and math.tointeger(value) == value
+end
+
+local function renderOptions(request)
+  local sprite = assert(app.sprite, "Open a sprite first")
+  local frame, limit, mode = request.frame, request.max_size, request.view
+  assert(frame == nil or (isInteger(frame) and frame >= 1), "Frame number is out of range")
+  assert(limit == nil or (isInteger(limit) and limit >= 1), "Expected a positive integer max_size")
+  assert(mode == nil or mode == "image" or mode == "stats" or mode == "compare" or mode == "diff",
+         "Unknown render view")
+  assert(mode ~= "compare" or not limit or limit >= 3, "Comparison requires max_size of at least 3")
+  local region, padding = request.region, request.padding
+  local auto = region == "changes"
+  if auto or (mode and mode ~= "image") then
+    assert(request.op == "run" or request.preview_id, "A preview is required for comparison")
+  end
+  assert(padding == nil or (auto and isInteger(padding) and padding >= 0),
+         "Use nonnegative integer padding with region changes")
+  local options = {mode=mode, limit=limit, auto=auto, padding=padding or 0}
+  if region ~= nil and not auto then
+    assert(type(region) == "userdata", "Expected a region with x, y, width and height")
+    local x, y, w, h = region.x, region.y, region.width, region.height
+    assert(isInteger(x) and isInteger(y) and isInteger(w) and isInteger(h) and
+           x >= 0 and y >= 0 and w > 0 and h > 0 and
+           w <= sprite.width-x and h <= sprite.height-y, "Region must fit inside the sprite")
+    options.region = {x=x, y=y, width=w, height=h}
+  end
+  return options
 end
 
 local function checkLayer(sprite, layer)
@@ -203,28 +231,22 @@ return function(directory)
     removeFile("preview_image")
   end
 
-  local function render(request, plan, panelOnly)
+  local function render(request, options, plan, panelOnly)
     local sprite = assert(app.sprite, "Open a sprite first")
-    local limit = request.max_size
-    local view = renderer.frame(sprite, plan, request.frame)
-    local image = view.preview or view.live
-    if limit and math.max(image.width, image.height) > limit then
-      local scale = limit / math.max(image.width, image.height)
-      image = image:clone()
-      image:resize(math.max(1, math.floor(image.width * scale + 0.5)),
-                   math.max(1, math.floor(image.height * scale + 0.5)))
-    end
+    local view = renderer.frame(sprite, plan, request.frame, options.region)
+    local image = feedback.prepare(view, options)
     local result = {
-      ok=true, width=image.width, height=image.height,
+      ok=true, width=image and image.width, height=image and image.height,
       frame=view.frame, frame_count=view.frame_count, pixels_changed=view.pixels_changed,
-      duration_ms=view.duration_ms, live_duration_ms=view.live_duration_ms
+      duration_ms=view.duration_ms, live_duration_ms=view.live_duration_ms, region=view.region,
+      changed_bounds=view.changed_bounds, added=view.added, removed=view.removed, modified=view.modified
     }
     if view.preview_frame_count then
       result.live_frame_count = view.live_frame_count
       result.preview_frame_count = view.preview_frame_count
     end
     if plan then result.preview_id = plan.id end
-    if directory and not panelOnly then
+    if image and directory and not panelOnly then
       local key = plan and "preview_image" or "image"
       local path = app.fs.joinPath(directory, tostring(Uuid()) .. ".png")
       removeFile(key)
@@ -239,12 +261,9 @@ return function(directory)
     assert(#input <= 65536, "Request exceeds 64 KiB")
     local request = json.decode(input)
     if request.op == "run" then pending = nil end
+    local options
     if request.op == "render" or (request.op == "run" and request.render) then
-      assert(app.sprite, "Open a sprite first")
-      local frame, limit = request.frame, request.max_size
-      assert(frame == nil or (isInteger(frame) and frame >= 1),
-             "Frame number is out of range")
-      assert(limit == nil or (isInteger(limit) and limit >= 1), "Expected a positive integer max_size")
+      options = renderOptions(request)
     end
     if request.op == "run" then
       assert(request.render == nil or type(request.render) == "boolean", "Expected boolean render")
@@ -262,7 +281,7 @@ return function(directory)
         clip = renderer.playback(plan.sprite, plan, selected)
       end
       if request.render then
-        result, view = render(request, plan, panelOnly)
+        result, view = render(request, options, plan, panelOnly)
       elseif plan.steps and not clip then
         -- Even summary-only structural previews must detect collisions
         -- and invalid combinations of edits before issuing a preview ID.
@@ -278,14 +297,14 @@ return function(directory)
       return result, view
     end
     if request.op == "render" and request.preview_id == nil then
-      return render(request, nil, panelOnly)
+      return render(request, options, nil, panelOnly)
     end
     assert(request.op == "render" or request.op == "apply" or request.op == "discard",
            "Unknown operation")
     assert(pending and pending.id == request.preview_id, "Unknown or expired preview")
     if request.op == "render" then
       validate(pending)
-      return render(request, pending, panelOnly)
+      return render(request, options, pending, panelOnly)
     end
     local plan = pending
     pending = nil

@@ -33,6 +33,7 @@ local env = setmetatable({
     function d:modify(t)
       if t.id == "frame" then self.data.frame = tonumber(t.text) end
       if t.id == "status" then self.data.status = t.text end
+      if t.id == "details" then self.data.details = t.text end
       if self.buttons[t.id] then self.buttons[t.id].enabled = t.enabled end
     end
     function d:repaint()
@@ -173,6 +174,28 @@ end
 assert(not player.isRunning and not panel.buttons.stopPlayback.enabled)
 assert(#sprite.frames == 2 and #sprite.tags == 0 and #app.sprites == 1)
 assert(panel.buttons.apply.enabled and #fs.listFiles(folder) == 0)
+panel.buttons.discard.onclick()
+
+-- Inspect a tiny change at the bottom right of a frame, then return
+-- to a full comparison. Neither tool should export a file.
+assert(not panel.buttons.focus.enabled and not panel.buttons.highlight.enabled)
+request([[
+  stage.newCel(app.layer,2,function(d) d:pixel(3,3,0xffffffff) end)
+]])
+panel.data.frame = 2
+assert(panel.buttons.focus.enabled and panel.buttons.highlight.enabled)
+panel.buttons.focus.onclick()
+assert(panel.labels.Live and panel.labels.Preview and panel.image.width == 3)
+assert(panel.data.details:find("(1,1)",1,true))
+panel.buttons.highlight.onclick()
+assert(panel.labels.Added and panel.labels.Removed and panel.labels.Modified and panel.labels.Mixed)
+assert(panel.image:getPixel(2,2) == app.pixelColor.rgba(51,229,179))
+panel.buttons.prev.onclick()
+assert(panel.data.frame == 1 and panel.data.details:find("0 pixels changed"))
+panel.buttons.next.onclick()
+assert(panel.labels.Added and panel.data.frame == 2)
+panel.buttons.Review.onclick()
+assert(panel.labels.Preview and panel.image.width == 4 and #fs.listFiles(folder) == 0)
 panel.buttons.discard.onclick()
 
 -- Automatic playback in the same run doesn't export frames. Zero

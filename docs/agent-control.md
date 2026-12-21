@@ -237,6 +237,8 @@ of program text.
   color edits to a temporary mask or stage a new document selection.
 * [Transform artwork](#transform-artwork) with `stage.transform(cel, options)`
   to move, flip, resize, rotate or duplicate pixels in one call.
+* [Tween a cel](#tween-a-cel) to generate intermediate poses and play
+  the resulting animation before applying it.
 
 Staging requires editable layers and ancestors. Programs can read other
 data, such as a layer's custom properties. If inputs outside the staged edits
@@ -575,6 +577,53 @@ stage.tag(tag, {name="Turn", aniDir=AniDir.PING_PONG, repeats=2})
 stage.duration(tag.toFrame.frameNumber, 180)
 return "Play Turn forward and back"
 ```
+
+### Tween a cel
+
+With extension 0.11.0 or later, `stage.tween(cel, options)` inserts poses
+after an existing cel and returns the first and last frame numbers.
+**The source counts as the first pose.** Later frames shift forward.
+The original artwork stays in place, and each generated pose is independently
+editable. Other layers hold their artwork using native frame duplication.
+
+For example, on a sprite with one frame and at least 32 pixels of free
+space to the right of the artwork, preview a slide that slows to a stop.
+
+```sh
+python3 misc/agent-control.py '{"op":"run","play":"all","args":{"frames":8,"dx":32,"ease":"out","ms":75},"program":"local a,b=stage.tween(app.cel,args) return \"Slide on frames \"..a..\" to \"..b"}'
+```
+
+| Option | Effect |
+| --- | --- |
+| `frames` | Required total number of poses, at least 2. The resulting timeline must fit the 65,535-frame limit of the Aseprite file format. |
+| `dx`, `dy` | Final displacement in whole pixels from the original. Positive values move right and down. |
+| `rotate` | Total clockwise rotation in degrees. Negative values turn counterclockwise. A full 360 makes a complete turn. |
+| `scale` | Positive final size multiplier. The default is 1. |
+| `ease` | `"linear"` (default), `"in"` to accelerate, `"out"` to decelerate or `"inOut"` for both. These curves apply to movement, rotation and scale. |
+| `ms` | Optional duration per pose in whole milliseconds, including the first. Omit to inherit the source duration. |
+| `anchor` | Align the transformed box to `"center"` (default) or `"topLeft"` before moving it. |
+| `clip` | Set to `true` to allow partial cropping. Losing the entire subject on any pose rejects the preview. |
+
+Each pose samples the original pixels with nearest-neighbor interpolation.
+The active, staged or temporary selection limits the moving pixels. With
+no selection the box fits the cel's on-canvas artwork. Use a regular
+raster cel with nontransparent content. As with other frame insertions,
+all layers must be editable. Keep the source image, position and frame
+slot unchanged in this run. Add any tag after generating its frames.
+
+For a complete example, apply [mint-potion.lua](examples/mint-potion.lua)
+on a blank **96×64 RGB sprite** with no selection. Then run
+[potion-flight.lua](examples/potion-flight.lua) on that cel. It adds a
+sky layer and moves, grows and rotates the potion over 17 poses.
+
+```sh
+python3 -c 'import json,sys; print(json.dumps(dict(op="run",play="tag",frame=1,program=sys.stdin.read())))' < docs/examples/potion-flight.lua | python3 misc/agent-control.py
+```
+
+The example stages 20 changes in one Undo step. It adds a layer and cel,
+inserts 16 frames, changes the source duration and creates a ping-pong
+tag. Playback and the generated images stay inside Aseprite. Long tweens
+on large sprites can use substantial memory while the preview is pending.
 
 ### Playback controls
 

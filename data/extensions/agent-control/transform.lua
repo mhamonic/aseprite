@@ -1,8 +1,9 @@
 -- All reads come from the original image. A detached destination allows
 -- moves and copies to overlap without sampling previously written pixels.
 local masks = require "masks"
+local transform = {}
 
-local function optionsFor(input)
+function transform.optionsFor(input)
   assert(type(input) == "table" or
          (type(input) == "userdata" and tostring(input):sub(1,1) == "{"),
          "Expected transform options")
@@ -82,24 +83,29 @@ local function geometry(box, canvas, options)
   return Rectangle(x0,y0,x1-x0,y1-y0), sample
 end
 
-return function(stage, cel, input)
-  local options = optionsFor(input)
+-- Prepare the source just once when generating a sequence of poses.
+function transform.prepare(stage, cel)
   local canvas = cel.sprite.bounds
   local source = stage.mask(cel)
-  if source.isEmpty then return 0 end
+  if source.isEmpty then return end
   local mask = stage.mask()
   if not mask.isEmpty then
     mask:intersect(canvas)
-    if mask.isEmpty then return 0 end
+    if mask.isEmpty then return end
     source:intersect(mask)
-    if source.isEmpty then return 0 end
+    if source.isEmpty then return end
   end
+  return {source=source, box=mask.isEmpty and source.bounds or mask.bounds,
+          canvas=canvas, old=cel.bounds, original=cel.image, clear=cel.sprite.transparentColor}
+end
 
+function transform.render(prepared, options)
+  local source = prepared.source
   local b = source.bounds
-  local dest, sample = geometry(mask.isEmpty and b or mask.bounds,canvas,options)
-  local old, original = cel.bounds, cel.image
+  local dest, sample = geometry(prepared.box,prepared.canvas,options)
+  local old, original = prepared.old, prepared.original
   local bounds = old | dest
-  local clear = original.colorMode == ColorMode.INDEXED and cel.sprite.transparentColor or 0
+  local clear = original.colorMode == ColorMode.INDEXED and prepared.clear or 0
   -- A manually supplied cel image can have a different mask index from
   -- its sprite. Use the document's transparent value in all new space.
   local spec = original.spec
@@ -135,6 +141,16 @@ return function(stage, cel, input)
   local previous = Rectangle(old.x-bounds.x,old.y-bounds.y,old.width,old.height)
   local crop = previous | image:shrinkBounds()
   if crop ~= image.bounds then image = Image(image,crop) end
-  if finish then stage.selection(finish()) end
-  return n, image, Point(bounds.x+crop.x,bounds.y+crop.y)
+  return n, image, Point(bounds.x+crop.x,bounds.y+crop.y), finish and finish()
 end
+
+function transform.single(stage,cel,input)
+  local options = transform.optionsFor(input)
+  local prepared = transform.prepare(stage,cel)
+  if not prepared then return 0 end
+  local n, image, pos, selection = transform.render(prepared,options)
+  if selection then stage.selection(selection) end
+  return n, image, pos
+end
+
+return transform

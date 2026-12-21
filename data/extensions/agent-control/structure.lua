@@ -2,6 +2,7 @@
 -- a disposable sprite for review and on the original inside Apply.
 local structure = {}
 local animation = require "animation"
+local tween = require "tween"
 
 -- Frame, group and global color edits can affect otherwise untargeted cels.
 -- Compare a structural snapshot locally, including pixel writes that
@@ -152,12 +153,24 @@ function structure.replay(plan, sprite)
     end
   end
   map(plan.sprite, sprite)
+  -- Resolve tween sources before any queued frame moves or insertions.
+  -- The same frame number can point to a different key after such edits.
+  local sources = {}
+  if plan.tweens then
+    for _,ref in ipairs(plan.tweens) do
+      assert(not plan.images[ref.image], "Cannot edit a tween source in the same run")
+      sources[ref] = targets[ref.layer]:cel(ref.frame)
+    end
+  end
   -- Tag indices can change when an earlier operation adjusts a range.
   local tags = {}
   for i,tag in ipairs(sprite.tags) do tags[i] = tag end
   local changed = 0
   for _,step in ipairs(plan.steps) do
-    if step(sprite, targets, tags) ~= false then changed = changed+1 end
+    local result = step(sprite, targets, tags, sources)
+    if result ~= false then
+      changed = changed + (type(result) == "number" and result or 1)
+    end
   end
   if plan.structuralChanges == nil then
     plan.structuralChanges = changed
@@ -302,6 +315,28 @@ function structure.install(stage, plan, paint, checkLayer, checkRaster, running)
     assert(target.isImage, "Expected a raster layer")
     checkRaster(target)
     return target
+  end
+
+  function stage.tween(cel, options)
+    assert(running(), "Preview finished")
+    assert(cel and cel.sprite == source, "Expected a cel of the active sprite")
+    local dest = key(raster(cel.layer))
+    local first = checkIndex(cel.frameNumber,frameCount())
+    local poses, ms = tween.prepare(stage,cel,options,frameCount())
+    if ms then stage.duration(first,ms) end
+    local ref = {layer=dest,frame=first,image=cel.image.id,position=cel.position}
+    plan.tweens = plan.tweens or {}
+    table.insert(plan.tweens,ref)
+    timeline(function(sprite, targets, _, sources)
+      local layer = targets[dest]
+      local original = sources[ref]
+      assert(original and layer:cel(first) == original and original.position == ref.position,
+             "Tween source moved or was removed")
+      tween.insert(sprite,layer,first,poses)
+      return #poses
+    end)
+    plan.frames = plan.frames+#poses
+    return first, first+#poses
   end
 
   function stage.newCel(layer, frame, content, pos)

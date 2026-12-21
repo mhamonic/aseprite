@@ -203,7 +203,7 @@ local function preview(request)
 
   function stage.transform(cel, options)
     checkCel(cel)
-    local n, image, pos = transform(stage,cel,options)
+    local n, image, pos = transform.single(stage,cel,options)
     if image and (pos ~= cel.position or not image:isEqual(cel.image)) then
       storeImage(cel,image,pos)
     end
